@@ -3,6 +3,7 @@ main.py - Windows desktop entry point for Crypto Forecast, built with cx_Freeze.
 """
 
 import os
+import site
 import sys
 
 # A windowed (no console) exe has no stdout/stderr, and writing to None crashes.
@@ -13,6 +14,10 @@ if sys.stderr is None:
 if getattr(sys, "frozen", False):
     os.environ["KIVY_NO_CONSOLELOG"] = "1"
 os.environ["KIVY_NO_ARGS"] = "1"
+
+# A frozen exe can leave site.USER_BASE as None, which crashes kivy_deps on import.
+if getattr(site, "USER_BASE", None) is None:
+    site.USER_BASE = os.path.dirname(sys.executable)
 
 # Phone-shaped window. Must be set before kivy.core.window is imported.
 from kivy.config import Config
