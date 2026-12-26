@@ -1,0 +1,32 @@
+"""cx_Freeze build script.  Run:  python setup.py build_exe"""
+import os
+import sys
+
+from cx_Freeze import Executable, setup
+from kivy_deps import angle, glew, sdl2
+
+include_files = [("icon.ico", "icon.ico")]
+
+# Kivy's window and graphics DLLs sit outside the Python packages, so copy them by hand.
+for dep in (sdl2, glew, angle):
+    for folder in dep.dep_bins:
+        include_files.append((folder, os.path.relpath(folder, sys.prefix)))
+        include_files += [(os.path.join(folder, name), name)        # also beside the exe
+                          for name in os.listdir(folder) if name.lower().endswith(".dll")]
+
+build_exe_options = {
+    "packages": ["app", "kivy", "kivy_deps", "numpy", "pandas", "requests", "certifi"],
+    "excludes": ["tkinter"],
+    "include_files": include_files,
+    "include_msvcr": True,
+    "build_exe": "build/CryptoForecast",
+}
+
+setup(
+    name="CryptoForecast",
+    version="1.0.0",
+    description="Crypto Forecast for Windows",
+    options={"build_exe": build_exe_options},
+    executables=[Executable("main.py", base="gui", target_name="CryptoForecast.exe",
+                            icon="icon.ico")],
+)

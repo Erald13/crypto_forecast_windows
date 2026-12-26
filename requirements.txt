@@ -1,0 +1,8 @@
+kivy==2.3.0
+kivy_deps.sdl2
+kivy_deps.glew
+kivy_deps.angle
+numpy
+pandas
+requests
+cx_Freeze>=8,<9

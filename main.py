@@ -1,0 +1,638 @@
+"""
+main.py - Windows desktop entry point for Crypto Forecast, built with cx_Freeze.
+"""
+
+import os
+import sys
+
+# A windowed (no console) exe has no stdout/stderr, and writing to None crashes.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+if getattr(sys, "frozen", False):
+    os.environ["KIVY_NO_CONSOLELOG"] = "1"
+os.environ["KIVY_NO_ARGS"] = "1"
+
+# Phone-shaped window. Must be set before kivy.core.window is imported.
+from kivy.config import Config
+
+Config.set("graphics", "width", "430")
+Config.set("graphics", "height", "720")     # fits a 768-pixel-high laptop screen
+Config.set("graphics", "resizable", "1")
+Config.set("input", "mouse", "mouse,multitouch_on_demand")   # no red dots on right click
+
+import datetime
+import json
+import threading
+import traceback
+
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.clipboard import Clipboard
+from kivy.core.window import Window
+from kivy.metrics import dp, sp
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.button import Button
+from kivy.uix.label import Label
+from kivy.uix.modalview import ModalView
+from kivy.uix.screenmanager import Screen, ScreenManager, SlideTransition
+from kivy.uix.scrollview import ScrollView
+
+# Import failures happen before any handler exists, so they are caught here and
+# shown on screen by ImportErrorApp instead of closing the app silently.
+_IMPORT_ERROR = None
+try:
+    from app import config, progress
+    from app.data import storage
+    from app.data.fetcher import (
+        InputError,
+        default_start,
+        load_history,
+        parse_range,
+        parse_symbols,
+        set_cache_dir,
+    )
+    from app.forecasting.forecaster import MODEL_NAMES, Forecaster
+    from app.ui.screens.asset_detail_screen import AssetDetailScreen
+    from app.ui.screens.dashboard_screen import DashboardScreen
+    from app.ui.screens.chart_screen import ChartScreen
+except Exception:
+    _IMPORT_ERROR = traceback.format_exc()
+
+
+# ---------------------------------------------------------------------------
+# Error logging
+# ---------------------------------------------------------------------------
+
+LOG_FILENAME = "error.log"
+LOG_MAX_BYTES = 512 * 1024
+_log_lock = threading.Lock()
+_log_dir = None
+
+# Space above and below the content, in dp.
+MARGIN_DP = 12
+
+
+def set_log_dir(path):
+    """Set the folder that holds error.log (the app's user_data_dir)."""
+    global _log_dir
+    try:
+        os.makedirs(path, exist_ok=True)
+        _log_dir = path
+    except Exception:
+        sys.stderr.write(traceback.format_exc())
+
+
+def log_error(context, tb_text):
+    """Append a full traceback to error.log. Never raises."""
+    stamp = datetime.datetime.now().isoformat(timespec="seconds")
+    entry = f"\n===== {stamp} | {context} =====\n{tb_text}\n"
+    try:
+        target_dir = (_log_dir or os.environ.get("ANDROID_PRIVATE")
+                      or os.path.expanduser("~"))
+        path = os.path.join(target_dir, LOG_FILENAME)
+        with _log_lock:
+            if os.path.exists(path) and os.path.getsize(path) > LOG_MAX_BYTES:
+                os.replace(path, path + ".1")
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(entry)
+    except Exception:
+        # Logging must never take the app down; fall back to stderr.
+        sys.stderr.write(entry)
+        sys.stderr.write(traceback.format_exc())
+
+
+def _install_global_excepthook():
+    """Catch exceptions that escape every explicit handler."""
+    def hook(exc_type, exc_value, exc_tb):
+        try:
+            text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+            log_error("uncaught", text)
+        except Exception:
+            sys.stderr.write(traceback.format_exc())
+    sys.excepthook = hook
+
+
+# ---------------------------------------------------------------------------
+# Shared UI helpers
+# ---------------------------------------------------------------------------
+
+def _wrapped_label(text, **kwargs):
+    """Label that wraps to its container width and grows to fit its text."""
+    lbl = Label(text=text, halign="left", valign="top", size_hint_y=None, **kwargs)
+    lbl.bind(width=lambda inst, w: setattr(inst, "text_size", (w, None)))
+    lbl.bind(texture_size=lambda inst, ts: setattr(inst, "height", ts[1] + dp(4)))
+    return lbl
+
+
+def _copy_to_clipboard(text):
+    try:
+        Clipboard.copy(text)
+    except Exception:
+        log_error("clipboard", traceback.format_exc())
+
+
+class ErrorPanel(BoxLayout):
+    """Scrollable error view with Copy / Retry (and optional Close) actions."""
+
+    def __init__(self, title, details, on_retry, on_dismiss=None, **kwargs):
+        super().__init__(orientation="vertical", spacing=dp(10),
+                         padding=dp(16), **kwargs)
+
+        self.add_widget(_wrapped_label(title, font_size=sp(20), bold=True))
+        self.add_widget(_wrapped_label(
+            "Full traceback saved to error.log in the app storage folder.",
+            font_size=sp(14), color=(0.75, 0.75, 0.75, 1)))
+
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(6), size_hint=(1, 1))
+        scroll.add_widget(_wrapped_label(details, font_size=sp(12)))
+        self.add_widget(scroll)
+
+        row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(10))
+        row.add_widget(Button(text="Copy", font_size=sp(16),
+                              on_release=lambda *_: _copy_to_clipboard(details)))
+        row.add_widget(Button(text="Retry", font_size=sp(16),
+                              on_release=lambda *_: on_retry()))
+        if on_dismiss is not None:
+            row.add_widget(Button(text="Close", font_size=sp(16),
+                                  on_release=lambda *_: on_dismiss()))
+        self.add_widget(row)
+
+
+# ---------------------------------------------------------------------------
+# Application
+# ---------------------------------------------------------------------------
+
+class CryptoForecastApp(App):
+    title = "Crypto Forecast"
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.screen_manager = None
+        self.root_container = None
+        self.forecaster = None
+        self._forecasts = {}
+        self._histories = {}          # candles in memory, per symbol
+        self._request = None          # validated: {"symbols": [...], "start": str|None, "end": str|None}
+        self._busy = False
+        self._retry_action = self._bootstrap
+
+    # -- lifecycle ----------------------------------------------------------
+
+    def build(self):
+        self.screen_manager = ScreenManager(transition=SlideTransition(duration=0.22))
+        self.root_container = BoxLayout(orientation="vertical",
+                                        padding=[dp(12), dp(MARGIN_DP),
+                                                 dp(12), dp(MARGIN_DP)])
+        self.root_container.add_widget(self.screen_manager)
+        try:
+            set_log_dir(self.user_data_dir)
+            set_cache_dir(os.path.join(self.user_data_dir, "market_cache"))
+            Window.clearcolor = config.BG_COLOR
+            Window.minimum_width, Window.minimum_height = 380, 560
+            Window.softinput_mode = "below_target"
+            Window.bind(on_keyboard=self._on_keyboard)
+            progress.set_listener(self._on_progress)
+            self._bootstrap()
+        except Exception:
+            self._show_fatal("startup", traceback.format_exc())
+        return self.root_container
+
+    # -- setup --------------------------------------------------------------
+
+    def _bootstrap(self, *_):
+        """Create screens (once) and kick off the first refresh."""
+        self._retry_action = self._bootstrap
+        self._remove_screen("error")
+
+        if not self.screen_manager.has_screen("dashboard"):
+            if self.forecaster is None:
+                self.forecaster = Forecaster(self._saved_model())
+            symbols = self._saved_symbols()
+            dashboard = DashboardScreen(
+                name="dashboard",
+                assets=symbols,
+                on_refresh=self.refresh_forecasts,
+                on_asset_selected=self.open_asset,
+                on_expand=self.open_chart,
+                on_action=self.run_action,
+                on_switch_model=self.switch_model,
+                model_name=MODEL_NAMES[self.forecaster.model],
+                default_request={
+                    "tickers": " ".join(symbols),
+                    "start": default_start().strftime("%Y-%m"),
+                    "end": "",
+                },
+            )
+            self.screen_manager.add_widget(dashboard)
+            detail = AssetDetailScreen(name="detail", on_back=self.go_dashboard,
+                                       on_expand=self.open_chart)
+            self.screen_manager.add_widget(detail)
+            chart = ChartScreen(name="chart", on_back=self.go_back_from_chart)
+            self.screen_manager.add_widget(chart)
+
+        self.screen_manager.current = "dashboard"
+        self.refresh_forecasts()
+
+    # -- navigation ---------------------------------------------------------
+
+    @property
+    def dashboard(self):
+        return self.screen_manager.get_screen("dashboard")
+
+    def open_asset(self, symbol):
+        try:
+            detail = self.screen_manager.get_screen("detail")
+            detail.show_asset(symbol, self._forecasts.get(symbol))
+            self.screen_manager.transition.direction = "left"
+            self.screen_manager.current = "detail"
+        except Exception:
+            self._report_error(f"open_asset:{symbol}", "Could not open asset")
+
+    def open_chart(self, symbol):
+        try:
+            current = self.screen_manager.current
+            if current != "chart":
+                self._chart_return = current
+            chart = self.screen_manager.get_screen("chart")
+            chart.show_forecast(symbol, self._forecasts.get(symbol))
+            self.screen_manager.transition.direction = "left"
+            self.screen_manager.current = "chart"
+        except Exception:
+            self._report_error(f"open_chart:{symbol}", "Could not open chart")
+
+    def go_back_from_chart(self, *_):
+        try:
+            self.screen_manager.transition.direction = "right"
+            self.screen_manager.current = getattr(self, "_chart_return", None) or "dashboard"
+        except Exception:
+            self._report_error("back-from-chart", "Navigation error")
+
+    def go_dashboard(self, *_):
+        try:
+            self.screen_manager.transition.direction = "right"
+            self.screen_manager.current = "dashboard"
+        except Exception:
+            self._report_error("go_dashboard", "Navigation error")
+
+    def _on_keyboard(self, window, key, *args):
+        # 27 = Esc. Go back one screen; on the dashboard it closes the app.
+        if key == 27:
+            try:
+                current = self.screen_manager.current
+                if current == "chart":
+                    self.go_back_from_chart()
+                    return True
+                if current == "detail":
+                    self.go_dashboard()
+                    return True
+            except Exception:
+                self._report_error("back-key", "Navigation error")
+        return False
+
+    # -- refresh (background work) -----------------------------------------
+
+    def refresh_forecasts(self, *args):
+        """
+        Load data and forecast. The dashboard passes the typed request
+        ({"tickers", "start", "end"}). With no request (startup, Retry) the
+        last valid one is used, or the defaults on the first run.
+        """
+        self._retry_action = self.refresh_forecasts
+        try:
+            if self._busy:
+                return
+            typed = args[0] if args and isinstance(args[0], dict) else None
+            try:
+                self._request = self._validate_request(typed or self._request_or_default())
+            except InputError as exc:
+                self.dashboard.show_input_error(exc)
+                return
+            self._save_symbols(self._request["symbols"])
+
+            self._busy = True
+            self._remove_screen("error")
+            self.screen_manager.current = "dashboard"
+            self.dashboard.set_assets(self._request["symbols"])
+            self.dashboard.set_busy(True)
+            threading.Thread(target=self._refresh_worker, args=(self._request,),
+                             name="forecast-refresh", daemon=True).start()
+        except Exception:
+            self._busy = False
+            self._report_error("refresh-start", "Could not start refresh")
+
+    def _request_or_default(self):
+        if self._request is not None:
+            return {"tickers": " ".join(self._request["symbols"]),
+                    "start": self._request["start"] or "",
+                    "end": self._request["end"] or ""}
+        return {"tickers": " ".join(self._saved_symbols()),
+                "start": default_start().strftime("%Y-%m"),
+                "end": ""}
+
+    # -- remembered tickers -------------------------------------------------
+
+    def _prefs_path(self):
+        return os.path.join(self.user_data_dir, "prefs.json")
+
+    def _load_prefs(self):
+        try:
+            with open(self._prefs_path(), encoding="utf-8") as fh:
+                prefs = json.load(fh)
+            return prefs if isinstance(prefs, dict) else {}
+        except Exception:
+            return {}                     # no file yet, or unreadable
+
+    def _save_pref(self, key, value):
+        """Change one setting and keep the others."""
+        try:
+            prefs = self._load_prefs()
+            prefs[key] = value
+            with open(self._prefs_path(), "w", encoding="utf-8") as fh:
+                json.dump(prefs, fh)
+        except Exception:
+            log_error("save-prefs", traceback.format_exc())
+
+    def _saved_model(self):
+        model = self._load_prefs().get("model")
+        return model if model in ("mlp", "qrf") else Forecaster().model
+
+    def switch_model(self):
+        """Toggle between the MLP and the forest. Takes effect on the next run."""
+        try:
+            if self._busy:
+                return
+            self.forecaster.model = "qrf" if self.forecaster.model == "mlp" else "mlp"
+            self._save_pref("model", self.forecaster.model)
+            name = MODEL_NAMES[self.forecaster.model]
+            self.dashboard.set_model_name(name)
+            self.dashboard.show_message(f"{name} selected. Tap Train to update forecasts.")
+        except Exception:
+            self._report_error("switch-model", "Could not switch model")
+
+    def _saved_symbols(self):
+        """The tickers used last time, so the app opens on the user's own coins."""
+        try:
+            saved = self._load_prefs().get("tickers") or []
+            symbols = parse_symbols(" ".join(saved), limit=config.MAX_TICKERS)
+            if symbols:
+                return list(symbols)
+        except Exception:
+            pass                          # bad saved tickers: use the defaults
+        return list(config.ASSETS)
+
+    def _save_symbols(self, symbols):
+        self._save_pref("tickers", list(symbols))
+
+    @staticmethod
+    def _validate_request(typed):
+        """Turn the typed text into a checked request. Raises InputError with a readable message."""
+        symbols = parse_symbols(typed.get("tickers", ""), limit=config.MAX_TICKERS)
+        start = (typed.get("start") or "").strip()
+        end = (typed.get("end") or "").strip()
+        parse_range(start, end)           # validates both dates and their order
+        return {"symbols": symbols, "start": start or None, "end": end or None}
+
+    def _refresh_worker(self, request):
+        """Runs off the UI thread. Downloads data and runs the models per ticker."""
+        forecasts, failures = {}, {}
+        try:
+            for symbol in request["symbols"]:
+                progress.prefix = symbol
+                try:
+                    history = load_history(symbol, start=request["start"],
+                                           end=request["end"])
+                    self._histories[symbol] = history
+                    forecasts[symbol] = self.forecaster.forecast(history, symbol)
+                except Exception:
+                    tb = traceback.format_exc()
+                    log_error(f"refresh:{symbol}", tb)
+                    failures[symbol] = tb
+            Clock.schedule_once(
+                lambda _dt: self._on_refresh_done(forecasts, failures), 0)
+        except Exception:
+            tb = traceback.format_exc()
+            log_error("refresh-worker", tb)
+            Clock.schedule_once(
+                lambda _dt: self._on_refresh_done({}, {"worker": tb}), 0)
+
+    def _on_progress(self, text):
+        """Called from the worker thread; the label is updated on the UI thread."""
+        def show(_dt):
+            if self._busy:
+                self.dashboard.show_message(text)
+        Clock.schedule_once(show, 0)
+
+    def _on_refresh_done(self, forecasts, failures):
+        """Runs on the UI thread."""
+        self._busy = False
+        try:
+            self._forecasts = dict(forecasts)
+            self.dashboard.set_busy(False)
+            self.dashboard.render(self._forecasts)
+            if failures:
+                details = "\n\n".join(f"[{key}]\n{tb}" for key, tb in failures.items())
+                self._show_error_dialog(
+                    f"{len(failures)} item(s) failed to refresh", details)
+        except Exception:
+            try:
+                self.dashboard.set_busy(False)
+            except Exception:
+                log_error("set_busy(false)", traceback.format_exc())
+            self._report_error("render", "Dashboard update failed")
+
+    # -- train / save / load ------------------------------------------------
+
+    def run_action(self, action, typed):
+        """action: train, save_data, load_data, save_forecast or load_forecast."""
+        self._retry_action = lambda: self.run_action(action, typed)
+        try:
+            if self._busy:
+                return
+            try:
+                self._request = self._validate_request(typed)
+            except InputError as exc:
+                self.dashboard.show_input_error(exc)
+                return
+            symbols = self._request["symbols"]
+            self._save_symbols(symbols)
+            self._busy = True
+            self.dashboard.set_assets(symbols)
+            self.dashboard.set_busy(True)
+            self.dashboard.show_message(f"Working: {action.replace('_', ' ')}...")
+            threading.Thread(target=self._action_worker,
+                             args=(action, self._request), daemon=True).start()
+        except Exception:
+            self._busy = False
+            self._report_error(f"action-start:{action}", "Could not start")
+
+    def _action_worker(self, action, request):
+        folder = os.path.join(self.user_data_dir, "saved")
+        failures, done = {}, []
+        forecasts = {s: f for s, f in self._forecasts.items() if s in request["symbols"]}
+        for symbol in request["symbols"]:
+            progress.prefix = symbol
+            try:
+                if action == "train":
+                    history = self._histories.get(symbol)
+                    if history is None:
+                        history = load_history(symbol, start=request["start"],
+                                               end=request["end"])
+                        self._histories[symbol] = history
+                    forecasts[symbol] = self.forecaster.forecast(history, symbol)
+                elif action == "save_data":
+                    if symbol not in self._histories:
+                        raise ValueError("No data in memory. Tap Refresh or Train first.")
+                    storage.save_data(folder, symbol, self._histories[symbol])
+                elif action == "load_data":
+                    self._histories[symbol] = storage.load_data(folder, symbol)
+                    forecasts.pop(symbol, None)
+                elif action == "save_forecast":
+                    if symbol not in forecasts:
+                        raise ValueError("No forecast yet. Tap Train first.")
+                    storage.save_forecast(folder, symbol, forecasts[symbol])
+                elif action == "load_forecast":
+                    saved = storage.load_forecast(folder, symbol)
+                    history = self._updated_history(folder, symbol, saved)
+                    self._histories[symbol] = history
+                    forecasts[symbol] = storage.compare(saved, history)
+                done.append(symbol)
+            except Exception:
+                tb = traceback.format_exc()
+                log_error(f"{action}:{symbol}", tb)
+                failures[symbol] = tb
+
+        def finish(_dt):
+            self._on_refresh_done(forecasts, failures)
+            if done:
+                self.dashboard.show_message(
+                    f"Done: {action.replace('_', ' ')} ({', '.join(done)})")
+
+        Clock.schedule_once(finish, 0)
+
+    def _updated_history(self, folder, symbol, forecast):
+        """Saved data (if any) plus the newest candles. Works offline with saved data."""
+        try:
+            old = storage.load_data(folder, symbol)
+        except FileNotFoundError:
+            old = None
+        first = old.index[-1] if old is not None else forecast["timestamp"].iloc[0]
+        start = (first - datetime.timedelta(days=7)).strftime("%Y-%m-%d")
+        try:
+            new = load_history(symbol, start=start)
+        except Exception:
+            if old is None:
+                raise
+            log_error(f"update:{symbol}", traceback.format_exc())
+            return old
+        if old is not None:
+            old.attrs, attrs = {}, new.attrs
+            new.attrs = {}
+            new = new.combine_first(old)
+            new.attrs = attrs
+        storage.save_data(folder, symbol, new)
+        return new
+
+    # -- error reporting ----------------------------------------------------
+
+    def _report_error(self, context, title):
+        """Call from inside an except block. Logs the traceback and shows the dialog."""
+        tb = traceback.format_exc()
+        log_error(context, tb)
+        try:
+            self._show_error_dialog(title, tb)
+        except Exception:
+            log_error("error-dialog", traceback.format_exc())
+
+    def _show_error_dialog(self, title, details):
+        modal = ModalView(size_hint=(0.94, 0.85), auto_dismiss=False,
+                          background_color=(0, 0, 0, 0.7))
+
+        def retry():
+            modal.dismiss()
+            self._retry_action()
+
+        panel = ErrorPanel(title=title, details=details,
+                           on_retry=retry, on_dismiss=modal.dismiss)
+        modal.add_widget(panel)
+        modal.open()
+
+    def _show_fatal(self, context, tb):
+        """Full-screen error for startup failures. Never leaves a blank window."""
+        log_error(context, tb)
+        try:
+            self._busy = False
+            self._retry_action = self._bootstrap
+            self._remove_screen("error")
+            panel = ErrorPanel(
+                title="Startup failed",
+                details=tb,
+                on_retry=lambda: self._retry_action(),
+            )
+            screen = Screen(name="error")
+            screen.add_widget(panel)
+            self.screen_manager.add_widget(screen)
+            self.screen_manager.current = "error"
+        except Exception:
+            log_error("error-screen", traceback.format_exc())
+            if self.root_container is not None:
+                self.root_container.clear_widgets()
+                self.root_container.add_widget(
+                    _wrapped_label(f"Startup failed.\n\n{tb}", font_size=sp(12)))
+
+    def _remove_screen(self, name):
+        if self.screen_manager is not None and self.screen_manager.has_screen(name):
+            self.screen_manager.remove_widget(self.screen_manager.get_screen(name))
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+class ImportErrorApp(App):
+    """Shown instead of the dashboard when the app modules fail to import."""
+
+    title = "Crypto Forecast"
+
+    def __init__(self, details, **kwargs):
+        super().__init__(**kwargs)
+        self._details = details
+
+    def build(self):
+        try:
+            set_log_dir(self.user_data_dir)
+            log_error("startup: import failed", self._details)
+
+            root = BoxLayout(orientation="vertical", spacing=dp(10),
+                             padding=[dp(16), dp(36), dp(16), dp(36)])
+            root.add_widget(_wrapped_label("Startup failed", font_size=sp(20), bold=True))
+            root.add_widget(_wrapped_label(
+                "A module could not be loaded. The full error is below and saved "
+                "to error.log.", font_size=sp(14), color=(0.75, 0.75, 0.75, 1)))
+
+            scroll = ScrollView(do_scroll_x=False, bar_width=dp(6), size_hint=(1, 1))
+            scroll.add_widget(_wrapped_label(self._details, font_size=sp(12)))
+            root.add_widget(scroll)
+
+            row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(10))
+            row.add_widget(Button(text="Copy", font_size=sp(16),
+                                  on_release=lambda *_: _copy_to_clipboard(self._details)))
+            root.add_widget(row)
+            return root
+        except Exception:
+            # Last resort: plain label so the window is never blank.
+            log_error("import-error screen", traceback.format_exc())
+            return _wrapped_label(self._details, font_size=sp(12))
+
+
+if __name__ == "__main__":
+    _install_global_excepthook()
+    if _IMPORT_ERROR is not None:
+        ImportErrorApp(_IMPORT_ERROR).run()
+    else:
+        try:
+            CryptoForecastApp().run()
+        except Exception:
+            log_error("app.run", traceback.format_exc())
+            raise
