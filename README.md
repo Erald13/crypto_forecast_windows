@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon.png" alt="Crypto Forecast icon" width="128">
+</p>
+
 # Crypto Forecast for Windows
 
 A desktop app that estimates 95% price limits for Binance spot pairs on **4h candles**,
