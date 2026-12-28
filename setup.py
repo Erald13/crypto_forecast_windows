@@ -5,6 +5,9 @@ import sys
 from cx_Freeze import Executable, setup
 from kivy_deps import angle, glew, sdl2
 
+# PyTorch's imports nest too deeply for the default limit of 1000 while cx_Freeze scans them.
+sys.setrecursionlimit(5000)
+
 include_files = [("icon.ico", "icon.ico")]
 if os.path.exists("icon.png"):               # optional window icon
     include_files.append(("icon.png", "icon.png"))
