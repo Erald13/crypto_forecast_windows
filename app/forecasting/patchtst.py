@@ -112,9 +112,11 @@ class PatchTSTModel:
                                       weight_decay=WEIGHT_DECAY)
         rng = np.random.default_rng(0)
         for epoch in range(1, RETRAIN_EPOCHS + 1):
-            progress.report(f"retraining epoch {epoch}/{RETRAIN_EPOCHS}")
             order = rng.permutation(rows)
-            for start in range(0, len(order), BATCH):
+            batches = range(0, len(order), BATCH)
+            for number, start in enumerate(batches, 1):
+                progress.report(f"retraining epoch {epoch}/{RETRAIN_EPOCHS} "
+                                f"batch {number}/{len(batches)}")
                 batch = order[start:start + BATCH]
                 optimizer.zero_grad()
                 _loss(model, model(self._inputs(batch)), self._targets(batch)).backward()

@@ -34,6 +34,15 @@ Config.set("graphics", "height", "720")     # fits a 768-pixel-high laptop scree
 Config.set("graphics", "resizable", "1")
 Config.set("input", "mouse", "mouse,multitouch_on_demand")   # no red dots on right click
 
+# Our own icon instead of the Kivy logo. It sits beside the exe when frozen,
+# and beside main.py when run from source.
+APP_DIR = os.path.dirname(os.path.abspath(
+    sys.executable if getattr(sys, "frozen", False) else __file__))
+ICON_PATH = next((p for p in (os.path.join(APP_DIR, n) for n in ("icon.png", "icon.ico"))
+                  if os.path.exists(p)), "")
+if ICON_PATH:
+    Config.set("kivy", "window_icon", ICON_PATH)    # before the window is created
+
 import datetime
 import json
 import threading
@@ -182,6 +191,7 @@ class ErrorPanel(BoxLayout):
 
 class CryptoForecastApp(App):
     title = "Crypto Forecast"
+    icon = ICON_PATH
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -237,6 +247,7 @@ class CryptoForecastApp(App):
                 on_expand=self.open_chart,
                 on_action=self.run_action,
                 on_switch_model=self.switch_model,
+                on_stop=self.stop_job,
                 model_name=MODEL_NAMES[self.forecaster.model],
                 default_request={
                     "tickers": " ".join(symbols),
@@ -330,6 +341,7 @@ class CryptoForecastApp(App):
                 return
             self._save_symbols(self._request["symbols"])
 
+            progress.clear_stop()
             self._busy = True
             self._remove_screen("error")
             self.screen_manager.current = "dashboard"
@@ -418,6 +430,7 @@ class CryptoForecastApp(App):
         forecasts, failures = {}, {}
         try:
             for symbol in request["symbols"]:
+                progress.check()
                 progress.prefix = symbol
                 try:
                     history = load_history(symbol, start=request["start"],
@@ -430,16 +443,36 @@ class CryptoForecastApp(App):
                     failures[symbol] = tb
             Clock.schedule_once(
                 lambda _dt: self._on_refresh_done(forecasts, failures), 0)
+        except progress.Cancelled:
+            # Keep finished tickers, and the previous forecast for the others.
+            kept = {s: f for s, f in self._forecasts.items() if s in request["symbols"]}
+            kept.update(forecasts)
+
+            def stopped(_dt):
+                self._on_refresh_done(kept, failures)
+                self._show_stopped(list(forecasts))
+
+            Clock.schedule_once(stopped, 0)
         except Exception:
             tb = traceback.format_exc()
             log_error("refresh-worker", tb)
             Clock.schedule_once(
                 lambda _dt: self._on_refresh_done({}, {"worker": tb}), 0)
 
+    def stop_job(self):
+        """Ask the worker to stop. It does so at its next progress step."""
+        if self._busy:
+            progress.request_stop()
+            self.dashboard.show_message("Stopping...")
+
+    def _show_stopped(self, done):
+        finished = f"Finished: {', '.join(done)}." if done else "Nothing new was finished."
+        self.dashboard.show_message(f"Stopped. {finished}")
+
     def _on_progress(self, text):
         """Called from the worker thread; the label is updated on the UI thread."""
         def show(_dt):
-            if self._busy:
+            if self._busy and not progress.stop_requested():
                 self.dashboard.show_message(text)
         Clock.schedule_once(show, 0)
 
@@ -484,6 +517,7 @@ class CryptoForecastApp(App):
             self._save_symbols(symbols)
             if typed.get("file"):
                 self._request["file"] = typed["file"]
+            progress.clear_stop()
             self._busy = True
             self.dashboard.set_assets(symbols)
             self.dashboard.set_busy(True)
@@ -498,9 +532,11 @@ class CryptoForecastApp(App):
         folder = os.path.join(self.user_data_dir, "saved")
         failures, done = {}, []
         forecasts = {s: f for s, f in self._forecasts.items() if s in request["symbols"]}
+        stopped = False
         for symbol in request["symbols"]:
             progress.prefix = symbol
             try:
+                progress.check()
                 if action == "save_model":
                     if symbol not in self.forecaster.trained:
                         raise ValueError("No trained model yet. Tap Train first.")
@@ -535,6 +571,9 @@ class CryptoForecastApp(App):
                     self._histories[symbol] = history
                     forecasts[symbol] = storage.compare(saved, history)
                 done.append(symbol)
+            except progress.Cancelled:
+                stopped = True
+                break
             except Exception:
                 tb = traceback.format_exc()
                 log_error(f"{action}:{symbol}", tb)
@@ -542,7 +581,9 @@ class CryptoForecastApp(App):
 
         def finish(_dt):
             self._on_refresh_done(forecasts, failures)
-            if done:
+            if stopped:
+                self._show_stopped(done)
+            elif done:
                 self.dashboard.show_message(
                     f"Done: {action.replace('_', ' ')} ({', '.join(done)})")
 
@@ -727,6 +768,7 @@ class ImportErrorApp(App):
     """Shown instead of the dashboard when the app modules fail to import."""
 
     title = "Crypto Forecast"
+    icon = ICON_PATH
 
     def __init__(self, details, **kwargs):
         super().__init__(**kwargs)

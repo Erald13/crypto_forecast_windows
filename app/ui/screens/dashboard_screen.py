@@ -41,6 +41,8 @@ from app.ui.layout import (
 REFRESH_LABEL = "Refresh"
 APPLY_LABEL = "Apply & Forecast"
 LOADING_LABEL = "Loading"
+STOP_LABEL = "Stop"
+STOPPING_LABEL = "Stopping..."
 DOT_INTERVAL_SECONDS = 0.45
 INPUT_HEIGHT_DP = 44
 APPLY_HEIGHT_DP = 48
@@ -103,11 +105,12 @@ class SummaryCard(BoxLayout):
 class DashboardScreen(Screen):
     def __init__(self, assets, on_refresh, on_asset_selected, on_expand=None,
                  default_request=None, on_action=None, on_switch_model=None,
-                 model_name="Quantile", **kwargs):
+                 model_name="Quantile", on_stop=None, **kwargs):
         super().__init__(**kwargs)
         self.assets = list(assets)
         self.focus_symbol = self.assets[0]
         self._on_refresh = on_refresh
+        self._on_stop = on_stop
         self._on_action = on_action
         self._on_switch_model = on_switch_model
         self._on_asset_selected = on_asset_selected
@@ -257,8 +260,8 @@ class DashboardScreen(Screen):
 
     def set_busy(self, busy):
         self._busy = bool(busy)
-        for button in (self.refresh_btn, self.apply_btn):
-            button.disabled = self._busy
+        self.apply_btn.disabled = self._busy
+        self.refresh_btn.disabled = False       # it is the Stop button while busy
         for field in self._fields:
             field.disabled = self._busy
         for button in self.action_buttons:
@@ -269,8 +272,9 @@ class DashboardScreen(Screen):
         if self._busy:
             self._input_error = None
             self.status_label.color = MUTED
-            for button in (self.refresh_btn, self.apply_btn):
-                button.set_fill(BUTTON_BUSY, text_color=MUTED)
+            self.apply_btn.set_fill(BUTTON_BUSY, text_color=MUTED)
+            self.refresh_btn.text = STOP_LABEL
+            self.refresh_btn.set_fill(DOWN, text_color=TEXT)
             self.status_label.text = "Downloading Binance data and training PatchTST..."
             if self._dots_event is None:
                 self._dots_event = Clock.schedule_interval(self._tick_dots,
@@ -372,7 +376,6 @@ class DashboardScreen(Screen):
 
     def _tick_dots(self, _dt):
         self._dots = (self._dots + 1) % 4
-        self.refresh_btn.text = LOADING_LABEL + "." * self._dots
         self.apply_btn.text = LOADING_LABEL + "." * self._dots
 
     def _request(self):
@@ -384,6 +387,10 @@ class DashboardScreen(Screen):
 
     def _on_refresh_pressed(self, *_):
         if self._busy:
+            if self._on_stop is not None:
+                self.refresh_btn.disabled = True
+                self.refresh_btn.text = STOPPING_LABEL
+                self._on_stop()
             return
         self._on_refresh(self._request())
 
