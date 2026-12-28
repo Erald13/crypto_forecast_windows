@@ -43,6 +43,15 @@ ICON_PATH = next((p for p in (os.path.join(APP_DIR, n) for n in ("icon.png", "ic
 if ICON_PATH:
     Config.set("kivy", "window_icon", ICON_PATH)    # before the window is created
 
+# Give the app its own taskbar identity, so Windows does not group it under
+# python.exe or reuse an icon cached for it. Must run before the window exists.
+if sys.platform == "win32":
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Erald12.CryptoForecast")
+    except Exception:
+        pass                              # cosmetic only
+
 import datetime
 import json
 import threading
@@ -140,6 +149,46 @@ def _install_global_excepthook():
 
 
 # ---------------------------------------------------------------------------
+# Window and taskbar icon (Windows)
+# ---------------------------------------------------------------------------
+
+def set_windows_icon(*_):
+    """Hand icon.ico to Windows for the title bar (small) and taskbar (big)."""
+    ico = os.path.join(APP_DIR, "icon.ico")
+    if sys.platform != "win32" or not os.path.exists(ico):
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32")
+        kernel32 = ctypes.WinDLL("kernel32")
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                                      ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                        wintypes.WPARAM, wintypes.LPARAM]
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.EnumThreadWindows.argtypes = [wintypes.DWORD, enum_proc, wintypes.LPARAM]
+
+        # (ICON_SMALL, 32 px) and (ICON_BIG, 256 px); 1 = image is an icon, 0x10 = from file
+        icons = [(which, user32.LoadImageW(None, ico, 1, size, size, 0x10))
+                 for which, size in ((0, 32), (1, 256))]
+
+        def apply(hwnd, _param):
+            if user32.IsWindowVisible(hwnd):
+                for which, handle in icons:
+                    if handle:
+                        user32.SendMessageW(hwnd, 0x0080, which, handle)    # WM_SETICON
+            return True
+
+        user32.EnumThreadWindows(kernel32.GetCurrentThreadId(), enum_proc(apply), 0)
+    except Exception:
+        log_error("window-icon", traceback.format_exc())
+
+
+# ---------------------------------------------------------------------------
 # Shared UI helpers
 # ---------------------------------------------------------------------------
 
@@ -224,6 +273,9 @@ class CryptoForecastApp(App):
         except Exception:
             self._show_fatal("startup", traceback.format_exc())
         return self.root_container
+
+    def on_start(self):
+        Clock.schedule_once(set_windows_icon, 0)    # once the window is on screen
 
     # -- setup --------------------------------------------------------------
 
@@ -773,6 +825,9 @@ class ImportErrorApp(App):
     def __init__(self, details, **kwargs):
         super().__init__(**kwargs)
         self._details = details
+
+    def on_start(self):
+        Clock.schedule_once(set_windows_icon, 0)
 
     def build(self):
         try:
