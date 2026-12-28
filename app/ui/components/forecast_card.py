@@ -31,7 +31,7 @@ from app.ui.layout import (
 )
 
 SPARKLINE_HEIGHT_DP = 64
-HORIZON_BARS = 200
+HORIZON_BARS = 50
 TAP_SLOP_DP = 10
 
 
@@ -71,7 +71,8 @@ class Sparkline(Widget):
         lo -= span * 0.06
         hi += span * 0.06
 
-        n_hist, n_pred = len(self._hist), HORIZON_BARS
+        n_hist = len(self._hist)
+        n_pred = len(self._limits[0]) if self._limits else 0
         total = n_hist + n_pred - 1
         left, right = self.x + dp(2), self.right - dp(2)
         bottom, top = self.y + dp(4), self.top - dp(4)
@@ -178,7 +179,7 @@ class ForecastCard(BoxLayout):
         names = BoxLayout(orientation="vertical", size_hint_x=1)
         names.add_widget(make_label(coin_title(symbol), font_size=sp(16), bold=True,
                                     height_dp=22))
-        names.add_widget(make_label(f"{pair_label(symbol)} · 15m bars",
+        names.add_widget(make_label(f"{pair_label(symbol)} · 4h bars",
                                     font_size=sp(11), color=MUTED, height_dp=16))
         self.change_tag = Tag("--", fill=CARD_HI, text_color=MUTED, height_dp=28,
                               font_size=sp(13), radius_dp=14)
@@ -291,7 +292,7 @@ class ForecastCard(BoxLayout):
         self.change_tag.set_fill(tint(ACCENT, 0.16), text_color=ACCENT)
 
         # The forecast may carry extra history for the expanded chart;
-        # the card sparkline shows only the last 125 hours.
+        # the card sparkline shows only the last 100 candles.
         recent = a["recent_series"]["close"].tolist()[-PREVIEW_HISTORY_BARS:]
         self.sparkline.set_values(recent, [forecast["lower"].tolist(), forecast["upper"].tolist()])
 

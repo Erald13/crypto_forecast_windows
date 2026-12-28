@@ -1,5 +1,5 @@
 """
-Price and 50-hour forecast chart with zoom and pan.
+Price and 200-hour forecast chart with zoom and pan.
 
 ForecastChart has two uses:
   * Preview (default): fixed height, drawn only, used on the dashboard and detail screens.
@@ -43,8 +43,8 @@ from app.ui.layout import (
 PREVIEW_HEIGHT_DP = 220       # smallest preview chart
 PREVIEW_MAX_DP = 520
 PREVIEW_WINDOW_SHARE = 0.38   # preview chart height as a share of the window
-PREVIEW_HISTORY_BARS = 500  # the model input window
-MIN_VISIBLE_BARS = 8        # most zoomed-in view: 8 bars (2 hours)
+PREVIEW_HISTORY_BARS = 100  # the model input window
+MIN_VISIBLE_BARS = 8        # most zoomed-in view: 8 bars (32 hours)
 ZOOM_STEP = 1.5             # each +/- press changes the visible span by this factor
 # (band level in %, fill colour), widest first. The layers stack, so the middle is warmest.
 HEAT_LAYERS = ((80, (1.00, 0.80, 0.25, 0.14)),
@@ -417,7 +417,7 @@ class ChartPanel(BoxLayout):
                 lbl.text = ""
             return
 
-        # Previews show the 500 input candles even though the forecast carries more.
+        # Previews show the 100 input candles even though the forecast carries more.
         recent = forecast.attrs["recent_series"].iloc[-PREVIEW_HISTORY_BARS:]
         self.chart.set_series(
             recent["close"].tolist(),
@@ -427,7 +427,7 @@ class ChartPanel(BoxLayout):
             heat=heat_bands(forecast),
             median=forecast["median"].tolist() if "median" in forecast else [],
         )
-        self.axis_low.text = f"LCL at 50h {fmt_price(forecast.attrs['lcl'])}"
-        self.axis_high.text = f"UCL at 50h {fmt_price(forecast.attrs['ucl'])}"
+        self.axis_low.text = f"LCL at {forecast.attrs.get('hours', 200)}h {fmt_price(forecast.attrs['lcl'])}"
+        self.axis_high.text = f"UCL at {forecast.attrs.get('hours', 200)}h {fmt_price(forecast.attrs['ucl'])}"
         self.axis_start.text = fmt_ts(recent["timestamp"].iloc[0], short=True)
-        self.axis_end.text = "50h end " + fmt_ts(forecast["timestamp"].iloc[-1], short=True)
+        self.axis_end.text = f"{forecast.attrs.get('hours', 200)}h end " + fmt_ts(forecast["timestamp"].iloc[-1], short=True)

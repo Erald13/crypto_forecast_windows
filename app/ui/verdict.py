@@ -6,7 +6,7 @@ def verdict(attrs):
     test = attrs["backtest"]
     return {
         "tone": 1 if test["points"] >= 90 else 0,
-        "headline": f"At 50h: {attrs['down_pct']:+.1f}% to {attrs['up_pct']:+.1f}%",
+        "headline": f"At {attrs.get('hours', 200)}h: {attrs['down_pct']:+.1f}% to {attrs['up_pct']:+.1f}%",
         "detail": f"{test['points']:.0f}% of candles inside the band in {test['tests']} tests.",
     }
 

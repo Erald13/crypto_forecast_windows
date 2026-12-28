@@ -1,7 +1,7 @@
 # Crypto Forecast for Windows
 
-A desktop app that estimates 95% price limits for the next 200 fifteen-minute candles
-(50 hours) of Binance spot pairs. Built with Kivy and packaged with cx_Freeze.
+A desktop app that estimates 95% price limits for the next 50 four-hour candles
+(200 hours) of Binance spot pairs. Built with Kivy and packaged with cx_Freeze.
 
 > Educational and statistical tool, not financial advice.
 
@@ -43,22 +43,23 @@ GitHub Actions also builds it on every push to `main`. Download the
 | Button | What it does |
 |---|---|
 | Train | Runs the model on the data in memory |
-| Save data / Load data | Stores or reads candles on this PC |
-| Save forecast / Load forecast | Stores a forecast and later compares it with new prices |
-| Model | Switches between **Forest** (default) and **MLP**. Train or Refresh afterwards |
+| Save data / Load data | Saves candles as a new file; Load shows a list with Delete |
+| Save forecast / Load forecast | Saves a forecast as a new file; Load shows a list with Delete and compares with new prices |
+| Save model / Load model | Saves the trained model; a saved one can forecast or be retrained on newer candles |
+| Settings | Sets input length, target length and features |
+| Model | Switches between **Quantile** (default) and **Gaussian** output. Train or Refresh afterwards |
 
 The window can be resized. Press Esc to go back; on the dashboard it closes the app.
 
 ## Models
 
-Both use the last 1,000 candles of close price and RSI14, and need at least 20,000
-candles of history.
+A PatchTST encoder (PyTorch, CPU) reads the last 100 candles of close and RSI14 and
+predicts all 50 future candles at once. At least 3,000 candles of history are needed.
 
-- **Forest:** a quantile regression forest (Meinshausen, 2006) written in NumPy.
-- **MLP:** a small neural network trained with pinball loss, also in NumPy.
+- **Quantile** (default): trained with pinball loss.
+- **Gaussian:** predicts a mean and standard deviation, trained with negative log likelihood.
 
-The app tests the chosen model on the last 30% of history and reports the share of
-candles inside the limits (target 95%) and how often it called the direction correctly.
+The app tests the chosen output on the last 30% of history.
 
 ## Files and data
 
@@ -70,5 +71,4 @@ Settings, saved data, the download cache and `error.log` are in
 - **Train** reuses data already in memory. After changing dates, use **Refresh**.
 - A wide band can score well in testing without being useful.
 - News or a new kind of market can push the price far outside the limits.
-- The MLP does not train on the most recent part of the history, which it holds out
-  to decide when to stop.
+- The most recent 15% of training cases are used only to decide when to stop.

@@ -19,6 +19,13 @@ os.environ["KIVY_NO_ARGS"] = "1"
 if getattr(site, "USER_BASE", None) is None:
     site.USER_BASE = os.path.dirname(sys.executable)
 
+# PyTorch must load before Kivy loads its own DLLs, or c10.dll can fail (WinError 1114).
+# A failure here is reported by the guarded app imports below.
+try:
+    import torch  # noqa: F401
+except Exception:
+    pass
+
 # Phone-shaped window. Must be set before kivy.core.window is imported.
 from kivy.config import Config
 
@@ -43,6 +50,8 @@ from kivy.uix.label import Label
 from kivy.uix.modalview import ModalView
 from kivy.uix.screenmanager import Screen, ScreenManager, SlideTransition
 from kivy.uix.scrollview import ScrollView
+from kivy.uix.textinput import TextInput
+from kivy.uix.togglebutton import ToggleButton
 
 # Import failures happen before any handler exists, so they are caught here and
 # shown on screen by ImportErrorApp instead of closing the app silently.
@@ -59,6 +68,8 @@ try:
         set_cache_dir,
     )
     from app.forecasting.forecaster import MODEL_NAMES, Forecaster
+    from app.forecasting.features import FEATURES
+    from app.forecasting.model_store import list_models, load_model, save_model
     from app.ui.screens.asset_detail_screen import AssetDetailScreen
     from app.ui.screens.dashboard_screen import DashboardScreen
     from app.ui.screens.chart_screen import ChartScreen
@@ -214,6 +225,9 @@ class CryptoForecastApp(App):
         if not self.screen_manager.has_screen("dashboard"):
             if self.forecaster is None:
                 self.forecaster = Forecaster(self._saved_model())
+                saved = self._load_prefs().get("settings")
+                if saved:
+                    self.forecaster.cfg = saved
             symbols = self._saved_symbols()
             dashboard = DashboardScreen(
                 name="dashboard",
@@ -361,14 +375,14 @@ class CryptoForecastApp(App):
 
     def _saved_model(self):
         model = self._load_prefs().get("model")
-        return model if model in ("mlp", "qrf") else Forecaster().model
+        return model if model in ("quantile", "gaussian") else Forecaster().model
 
     def switch_model(self):
-        """Toggle between the MLP and the forest. Takes effect on the next run."""
+        """Toggle between quantile and Gaussian output. Takes effect on the next run."""
         try:
             if self._busy:
                 return
-            self.forecaster.model = "qrf" if self.forecaster.model == "mlp" else "mlp"
+            self.forecaster.model = "gaussian" if self.forecaster.model == "quantile" else "quantile"
             self._save_pref("model", self.forecaster.model)
             name = MODEL_NAMES[self.forecaster.model]
             self.dashboard.set_model_name(name)
@@ -455,6 +469,12 @@ class CryptoForecastApp(App):
         try:
             if self._busy:
                 return
+            if action == "settings":
+                self._show_settings()
+                return
+            if action in ("load_data", "load_forecast", "load_model"):
+                self._show_list(action, typed)
+                return
             try:
                 self._request = self._validate_request(typed)
             except InputError as exc:
@@ -462,6 +482,8 @@ class CryptoForecastApp(App):
                 return
             symbols = self._request["symbols"]
             self._save_symbols(symbols)
+            if typed.get("file"):
+                self._request["file"] = typed["file"]
             self._busy = True
             self.dashboard.set_assets(symbols)
             self.dashboard.set_busy(True)
@@ -479,7 +501,17 @@ class CryptoForecastApp(App):
         for symbol in request["symbols"]:
             progress.prefix = symbol
             try:
-                if action == "train":
+                if action == "save_model":
+                    if symbol not in self.forecaster.trained:
+                        raise ValueError("No trained model yet. Tap Train first.")
+                    save_model(self._model_folder(), self.forecaster.trained[symbol])
+                elif action in ("use_model", "retrain_model"):
+                    saved = load_model(self._model_folder(), request["file"])
+                    history = load_history(symbol, start=request["start"], end=request["end"])
+                    self._histories[symbol] = history
+                    forecasts[symbol] = self.forecaster.forecast_saved(
+                        history, symbol, saved, retrain=action == "retrain_model")
+                elif action == "train":
                     history = self._histories.get(symbol)
                     if history is None:
                         history = load_history(symbol, start=request["start"],
@@ -490,15 +522,15 @@ class CryptoForecastApp(App):
                     if symbol not in self._histories:
                         raise ValueError("No data in memory. Tap Refresh or Train first.")
                     storage.save_data(folder, symbol, self._histories[symbol])
-                elif action == "load_data":
-                    self._histories[symbol] = storage.load_data(folder, symbol)
+                elif action == "use_data":
+                    self._histories[symbol] = storage.load_data(folder, request["file"])
                     forecasts.pop(symbol, None)
                 elif action == "save_forecast":
                     if symbol not in forecasts:
                         raise ValueError("No forecast yet. Tap Train first.")
                     storage.save_forecast(folder, symbol, forecasts[symbol])
-                elif action == "load_forecast":
-                    saved = storage.load_forecast(folder, symbol)
+                elif action == "use_forecast":
+                    saved = storage.load_forecast(folder, request["file"])
                     history = self._updated_history(folder, symbol, saved)
                     self._histories[symbol] = history
                     forecasts[symbol] = storage.compare(saved, history)
@@ -516,14 +548,111 @@ class CryptoForecastApp(App):
 
         Clock.schedule_once(finish, 0)
 
+    def _show_settings(self):
+        cfg = self.forecaster.cfg
+        modal = ModalView(size_hint=(0.94, 0.95))
+        panel = BoxLayout(orientation="vertical", spacing=dp(4), padding=dp(12))
+
+        def field(label, value):
+            panel.add_widget(_wrapped_label(label, font_size=sp(13)))
+            box = TextInput(text=str(value), multiline=False, input_filter="int",
+                            size_hint_y=None, height=dp(36))
+            panel.add_widget(box)
+            return box
+
+        seq = field("Input length, 20 to 500 candles", cfg["seq"])
+        horizon = field("Target length, 1 to 200 candles", cfg["horizon"])
+        panel.add_widget(_wrapped_label("Features (* recommended). Close is always used.",
+                                        font_size=sp(13)))
+        toggles = {}
+        for key, (label, best) in FEATURES.items():
+            toggles[key] = ToggleButton(text=label + (" *" if best else ""),
+                                        state="down" if key in cfg["features"] else "normal")
+            panel.add_widget(toggles[key])
+        note = _wrapped_label("Highlighted = selected", font_size=sp(12))
+        panel.add_widget(note)
+
+        def apply(*_):
+            n, h = int(seq.text or 0), int(horizon.text or 0)
+            if not (20 <= n <= 500 and 1 <= h <= 200):
+                note.text = "Input must be 20-500 and target 1-200."
+                return
+            chosen = [k for k, t in toggles.items() if t.state == "down"]
+            self.forecaster.cfg = {"seq": n, "horizon": h, "features": chosen}
+            self._save_pref("settings", self.forecaster.cfg)
+            self.dashboard.show_message("Settings saved. Tap Train to use them.")
+            modal.dismiss()
+
+        buttons = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(8))
+        buttons.add_widget(Button(text="Apply", on_release=apply))
+        buttons.add_widget(Button(text="Close", on_release=lambda *_: modal.dismiss()))
+        panel.add_widget(buttons)
+        modal.add_widget(panel)
+        modal.open()
+
+    def _model_folder(self):
+        return os.path.join(self.user_data_dir, "models")
+
+    def _show_list(self, action, typed):
+        """Saved data, forecasts or models, each with Delete."""
+        saved = os.path.join(self.user_data_dir, "saved")
+        title, folder, names, choices = {
+            "load_data": ("Saved data", saved, storage.list_saved(saved, "data.csv"),
+                          (("Load", "use_data"),)),
+            "load_forecast": ("Saved forecasts", saved, storage.list_saved(saved, "forecast.pkl"),
+                              (("Load", "use_forecast"),)),
+            "load_model": ("Saved models", self._model_folder(), list_models(self._model_folder()),
+                           (("Forecast", "use_model"), ("Retrain", "retrain_model"))),
+        }[action]
+
+        modal = ModalView(size_hint=(0.94, 0.8))
+        panel = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12))
+        panel.add_widget(_wrapped_label(title if names else f"{title}: none yet", font_size=sp(18)))
+        rows = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12))
+        rows.bind(minimum_height=rows.setter("height"))
+
+        def pick(chosen, name):
+            modal.dismiss()
+            symbol = name.split("_")[0]
+            self.dashboard.ticker_input.text = symbol
+            self.run_action(chosen, dict(typed, tickers=symbol, file=name))
+
+        def delete(button, name):
+            if button.text != "Confirm delete":      # first tap only asks
+                button.text = "Confirm delete"
+                return
+            modal.dismiss()
+            try:
+                storage.delete_file(folder, name)
+                self._show_list(action, typed)
+            except Exception:
+                self._report_error(f"delete:{name}", "Could not delete file")
+
+        for name in names:
+            rows.add_widget(_wrapped_label(name, font_size=sp(12)))
+            buttons = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(8))
+            for text, chosen in choices:
+                buttons.add_widget(Button(
+                    text=text, on_release=lambda *_, c=chosen, f=name: pick(c, f)))
+            buttons.add_widget(Button(
+                text="Delete", on_release=lambda button, f=name: delete(button, f)))
+            rows.add_widget(buttons)
+
+        scroll = ScrollView(do_scroll_x=False)
+        scroll.add_widget(rows)
+        panel.add_widget(scroll)
+        panel.add_widget(Button(text="Close", size_hint_y=None, height=dp(44),
+                                on_release=lambda *_: modal.dismiss()))
+        modal.add_widget(panel)
+        modal.open()
+
     def _updated_history(self, folder, symbol, forecast):
         """Saved data (if any) plus the newest candles. Works offline with saved data."""
-        try:
-            old = storage.load_data(folder, symbol)
-        except FileNotFoundError:
-            old = None
-        first = old.index[-1] if old is not None else forecast["timestamp"].iloc[0]
-        start = (first - datetime.timedelta(days=7)).strftime("%Y-%m-%d")
+        files = [n for n in storage.list_saved(folder, "data.csv") if n.startswith(symbol + "_")]
+        old = storage.load_data(folder, files[0]) if files else None
+        # No saved data: fetch the default history, so Train has enough candles.
+        start = (None if old is None else
+                 (old.index[-1] - datetime.timedelta(days=40)).strftime("%Y-%m-%d"))
         try:
             new = load_history(symbol, start=start)
         except Exception:
@@ -536,7 +665,6 @@ class CryptoForecastApp(App):
             new.attrs = {}
             new = new.combine_first(old)
             new.attrs = attrs
-        storage.save_data(folder, symbol, new)
         return new
 
     # -- error reporting ----------------------------------------------------

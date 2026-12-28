@@ -1,0 +1,6 @@
+README.md
+setup.py
+CryptoForecast.egg-info/PKG-INFO
+CryptoForecast.egg-info/SOURCES.txt
+CryptoForecast.egg-info/dependency_links.txt
+CryptoForecast.egg-info/top_level.txt

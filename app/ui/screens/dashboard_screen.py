@@ -103,7 +103,7 @@ class SummaryCard(BoxLayout):
 class DashboardScreen(Screen):
     def __init__(self, assets, on_refresh, on_asset_selected, on_expand=None,
                  default_request=None, on_action=None, on_switch_model=None,
-                 model_name="MLP", **kwargs):
+                 model_name="Quantile", **kwargs):
         super().__init__(**kwargs)
         self.assets = list(assets)
         self.focus_symbol = self.assets[0]
@@ -201,6 +201,7 @@ class DashboardScreen(Screen):
         self.action_buttons = []
         for row_items in (
             (("Train", "train"), ("Save data", "save_data"), ("Load data", "load_data")),
+            (("Save model", "save_model"), ("Load model", "load_model"), ("Settings", "settings")),
             (("Save forecast", "save_forecast"), ("Load forecast", "load_forecast")),
         ):
             row = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(8))
@@ -270,7 +271,7 @@ class DashboardScreen(Screen):
             self.status_label.color = MUTED
             for button in (self.refresh_btn, self.apply_btn):
                 button.set_fill(BUTTON_BUSY, text_color=MUTED)
-            self.status_label.text = "Downloading Binance data and finding analogs..."
+            self.status_label.text = "Downloading Binance data and training PatchTST..."
             if self._dots_event is None:
                 self._dots_event = Clock.schedule_interval(self._tick_dots,
                                                            DOT_INTERVAL_SECONDS)
@@ -418,7 +419,7 @@ class DashboardScreen(Screen):
         if forecast is None:
             title = f"{name} · no forecast yet"
         else:
-            title = f"{coin_title(self.focus_symbol)} · 50-hour limits"
+            title = f"{coin_title(self.focus_symbol)} · {forecast.attrs.get('hours', 200)}-hour limits"
         self.chart_panel.show_forecast(title, forecast)
 
         for symbol, card in self.cards.items():

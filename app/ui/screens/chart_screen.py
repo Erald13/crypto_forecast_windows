@@ -1,7 +1,7 @@
 """
 Expanded chart screen.
 
-The chart fills the screen. It opens on the last 500 candles plus the 50-hour
+The chart fills the screen. It opens on the last 100 candles plus the 200-hour
 control limits. Zoom out (- or pinch) to scroll back through
 the longer history, tap Forecast to zoom in on the projection, and tap Reset to
 return to the opening view. The axis labels show the visible price range and
@@ -36,7 +36,7 @@ from app.ui.layout import (
 )
 
 HINT = "Drag to pan · pinch or +/- to zoom"
-FOCUS_BARS = 500         # history bars shown when the chart opens
+FOCUS_BARS = 100         # history bars shown when the chart opens
 
 
 class ChartScreen(Screen):
@@ -121,7 +121,7 @@ class ChartScreen(Screen):
             return
 
         attrs = forecast.attrs
-        recent = attrs["recent_series"]          # about 10 days of closes
+        recent = attrs["recent_series"]          # about 250 days of closes
         self._timestamps = list(recent["timestamp"]) + list(forecast["timestamp"])
         self.chart.set_series(
             recent["close"].tolist(),
@@ -135,7 +135,7 @@ class ChartScreen(Screen):
 
         self.summary_label.text = (
             f"Now {fmt_price(attrs.get('last_price'))}   "
-            f"At 50h: {fmt_price(attrs['lcl'])} to {fmt_price(attrs['ucl'])}"
+            f"At {attrs.get('hours', 200)}h: {fmt_price(attrs['lcl'])} to {fmt_price(attrs['ucl'])}"
         )
         self._refresh_labels()
 

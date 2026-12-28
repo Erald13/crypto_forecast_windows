@@ -1,44 +1,53 @@
 """Save and load candle data and forecasts in the app's private folder."""
+import datetime
 import os
 import pickle
 
 import pandas as pd
 
 
-def _path(folder, symbol, kind):
+def _new_path(folder, symbol, kind):
+    """A new timestamped file, so earlier saves are kept."""
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, f"{symbol}_{kind}")
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    return os.path.join(folder, f"{symbol}_4h_{stamp}_{kind}")
+
+
+def list_saved(folder, ending):
+    """4h save files with this ending ("data.csv" or "forecast.pkl"), newest first."""
+    if not os.path.isdir(folder):
+        return []
+    names = [n for n in os.listdir(folder) if "_4h_" in n and n.endswith(ending)]
+    return sorted(names, key=lambda n: os.path.getmtime(os.path.join(folder, n)), reverse=True)
+
+
+def delete_file(folder, name):
+    os.remove(os.path.join(folder, os.path.basename(name)))
 
 
 def save_data(folder, symbol, history):
-    path = _path(folder, symbol, "data.csv")
+    path = _new_path(folder, symbol, "data.csv")
     history.to_csv(path + ".tmp", index_label="time")
     os.replace(path + ".tmp", path)
 
 
-def load_data(folder, symbol):
-    path = _path(folder, symbol, "data.csv")
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"No saved data for {symbol}")
-    df = pd.read_csv(path, index_col="time", parse_dates=True)
-    df.attrs = {"symbol": symbol, "data_source": "saved-data"}
+def load_data(folder, name):
+    df = pd.read_csv(os.path.join(folder, name), index_col="time", parse_dates=True)
+    df.attrs = {"symbol": name.split("_")[0], "data_source": "saved-data"}
     return df
 
 
 def save_forecast(folder, symbol, forecast):
-    path = _path(folder, symbol, "forecast.pkl")
+    path = _new_path(folder, symbol, "forecast.pkl")
     with open(path + ".tmp", "wb") as fh:
         pickle.dump({"frame": pd.DataFrame(forecast.to_dict("list")),
                      "attrs": dict(forecast.attrs)}, fh)
     os.replace(path + ".tmp", path)
 
 
-def load_forecast(folder, symbol):
+def load_forecast(folder, name):
     """Only reads files this app wrote. Do not load a pickle from anyone else."""
-    path = _path(folder, symbol, "forecast.pkl")
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"No saved forecast for {symbol}")
-    with open(path, "rb") as fh:
+    with open(os.path.join(folder, name), "rb") as fh:
         saved = pickle.load(fh)
     out = saved["frame"]
     out.attrs = saved["attrs"]

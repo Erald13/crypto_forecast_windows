@@ -32,7 +32,7 @@ from app.ui.layout import (
 
 DISCLAIMER = (
     "For information only, not financial advice. Forecasts are statistical "
-    "estimates from past 15m bars and do not account for news, liquidity, or "
+    "estimates from past 4h bars and do not account for news, liquidity, or "
     "sudden market events."
 )
 
@@ -84,7 +84,7 @@ class AssetDetailScreen(Screen):
         self.content.add_widget(self._hero(pair_label(symbol), attrs))
 
         panel = ChartPanel(on_expand=lambda: self._expand())
-        panel.show_forecast(f"{name} · 50-hour limits (15m bars)", forecast)
+        panel.show_forecast(f"{name} · {attrs.get('hours', 200)}-hour limits (4h bars)", forecast)
         self.content.add_widget(panel)
 
         self.content.add_widget(make_label("Key metrics", font_size=sp(16), bold=True,
@@ -114,13 +114,13 @@ class AssetDetailScreen(Screen):
         apply_background(card, CARD)
         card.bind(minimum_height=card.setter("height"))
 
-        card.add_widget(make_label(f"{name} · last 15m bar {fmt_ts(attrs.get('last_timestamp'), short=True)}",
+        card.add_widget(make_label(f"{name} · last 4h bar {fmt_ts(attrs.get('last_timestamp'), short=True)}",
                                    font_size=sp(11), color=MUTED, height_dp=16))
         card.add_widget(make_label(fmt_price(attrs.get("last_price")), font_size=sp(32),
                                    bold=True, height_dp=42))
 
         row = BoxLayout(size_hint_y=None, height=dp(28), spacing=dp(10))
-        tag = Tag("At 50h", fill=tint(UP, 0.16), text_color=UP,
+        tag = Tag(f"At {attrs.get('hours', 200)}h", fill=tint(UP, 0.16), text_color=UP,
                   font_size=sp(13), radius_dp=14, height_dp=28)
         tag.size_hint_x = None
         tag.width = dp(116)
@@ -136,10 +136,10 @@ class AssetDetailScreen(Screen):
 
         tiles = [
             ("Current price", fmt_price(attrs.get("last_price")), TEXT),
-            ("Last 15m bar", fmt_ts(attrs.get("last_timestamp")), TEXT),
-            ("LCL at 50h", fmt_price(attrs.get("lcl")), DOWN),
-            ("UCL at 50h", fmt_price(attrs.get("ucl")), UP),
-            ("Model", attrs.get("model", "Quantile forest"), TEXT),
+            ("Last 4h bar", fmt_ts(attrs.get("last_timestamp")), TEXT),
+            (f"LCL at {attrs.get('hours', 200)}h", fmt_price(attrs.get("lcl")), DOWN),
+            (f"UCL at {attrs.get('hours', 200)}h", fmt_price(attrs.get("ucl")), UP),
+            ("Model", attrs.get("model", "PatchTST"), TEXT),
             ("History candles", str(attrs.get("history_rows")), TEXT),
         ]
         for caption, value, colour in tiles:
@@ -155,7 +155,7 @@ class AssetDetailScreen(Screen):
         card.bind(minimum_height=card.setter("height"))
         card.add_widget(make_label("Direction lean", font_size=sp(16), bold=True, height_dp=24))
         tested = attrs["backtest"].get("direction", [])
-        for hours, p_up, (correct, common) in zip((10, 25, 50), attrs["p_up"], tested):
+        for hours, p_up, (correct, common) in zip(attrs.get("up_hours", (40, 100, 200)), attrs["p_up"], tested):
             card.add_widget(make_paragraph(
                 f"{hours}h: {p_up:.0f}% chance of being higher. "
                 f"Tests correct {correct:.0f}% (usual direction {common:.0f}%).",
@@ -173,7 +173,7 @@ class AssetDetailScreen(Screen):
         test = attrs["backtest"]
         card.add_widget(make_label("How it tested", font_size=sp(16), bold=True, height_dp=24))
         for text in (
-            f"{test['tests']} separate 200-candle tests on the last 30% of history.",
+            f"{test['tests']} separate {attrs.get('horizon', 50)}-candle tests on the last 30% of history.",
             f"Candles inside the band: {test['points']:.1f}% (target 95%).",
             f"Data source: {attrs['data_source']}.",
         ):

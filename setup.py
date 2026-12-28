@@ -6,6 +6,8 @@ from cx_Freeze import Executable, setup
 from kivy_deps import angle, glew, sdl2
 
 include_files = [("icon.ico", "icon.ico")]
+if os.path.exists("icon.png"):               # optional window icon
+    include_files.append(("icon.png", "icon.png"))
 
 # Kivy's window and graphics DLLs sit outside the Python packages, so copy them by hand.
 for dep in (sdl2, glew, angle):
@@ -15,7 +17,7 @@ for dep in (sdl2, glew, angle):
                           for name in os.listdir(folder) if name.lower().endswith(".dll")]
 
 build_exe_options = {
-    "packages": ["app", "kivy", "kivy_deps", "numpy", "pandas", "requests", "certifi"],
+    "packages": ["app", "kivy", "kivy_deps", "numpy", "torch", "pandas", "requests", "certifi"],
     "excludes": ["tkinter"],
     "include_files": include_files,
     "include_msvcr": True,

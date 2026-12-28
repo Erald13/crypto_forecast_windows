@@ -13,8 +13,8 @@ ASSETS = ["BTCUSDT"]
 # Most tickers one refresh will accept. Every ticker runs its own search and backtest on the phone.
 MAX_TICKERS = 5
 
-# Bar size used for modelling and charts. 200 bars of 15 minutes = 50 hours.
-INTERVAL = "15m"
+# Bar size used for modelling and charts. 50 bars of 4 hours = 200 hours.
+INTERVAL = "4h"
 
 # Dark background colour (RGBA, 0-1).
 BG_COLOR = (0.05, 0.06, 0.08, 1)
