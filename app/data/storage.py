@@ -5,19 +5,22 @@ import pickle
 
 import pandas as pd
 
+from app.config import INTERVAL
+
 
 def _new_path(folder, symbol, kind):
     """A new timestamped file, so earlier saves are kept."""
     os.makedirs(folder, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    return os.path.join(folder, f"{symbol}_4h_{stamp}_{kind}")
+    return os.path.join(folder, f"{symbol}_{INTERVAL}_{stamp}_{kind}")
 
 
 def list_saved(folder, ending):
-    """4h save files with this ending ("data.csv" or "forecast.pkl"), newest first."""
+    """Save files for the current interval with this ending ("data.csv" or "forecast.pkl"), newest first."""
     if not os.path.isdir(folder):
         return []
-    names = [n for n in os.listdir(folder) if "_4h_" in n and n.endswith(ending)]
+    tag = f"_{INTERVAL}_"
+    names = [n for n in os.listdir(folder) if tag in n and n.endswith(ending)]
     return sorted(names, key=lambda n: os.path.getmtime(os.path.join(folder, n)), reverse=True)
 
 

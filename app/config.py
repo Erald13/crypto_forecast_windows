@@ -13,8 +13,13 @@ ASSETS = ["BTCUSDT"]
 # Most tickers one refresh will accept. Every ticker runs its own search and backtest on the phone.
 MAX_TICKERS = 5
 
-# Bar size used for modelling and charts. 50 bars of 4 hours = 200 hours.
-INTERVAL = "4h"
+# Candles are downloaded at this interval. 4h and 1h are built from these.
+INTERVAL = "15m"
+BAR_MINUTES = 15
+
+# Timeframes the user can pick in Settings: name -> length in minutes.
+TIMEFRAMES = {"4h": 240, "1h": 60, "15m": 15}
+DEFAULT_TIMEFRAME = "15m"
 
 # Dark background colour (RGBA, 0-1).
 BG_COLOR = (0.05, 0.06, 0.08, 1)
