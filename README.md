@@ -10,6 +10,16 @@ using a PatchTST encoder. By default it reads 100 candles and predicts the next 
 
 > Educational and statistical tool, not financial advice.
 
+## Screenshot
+
+<p align="center">
+  <img src="screenshot.png" alt="Expanded BTC chart with 95% limits and later actual prices" width="800">
+</p>
+
+A saved BTC forecast loaded later. Blue is the price before the forecast and white is
+what happened afterwards. Green lines are the 95% limits and the dashed line is the
+median. **Now** shows the latest price, not the price when the forecast was made.
+
 ## Requirements
 
 - Windows, 64-bit
@@ -83,6 +93,8 @@ At least 3,000 usable candles are needed. The default history is 48 months.
 - **Retrain** continues from saved weights for 3 epochs on the loaded history. If there
   are enough new candles, the saved model is tested on them first.
 - A saved model keeps its own lengths and features, whatever Settings says.
+- **Forecast** and **Retrain** use the candles in memory (for example after **Load data**),
+  and download only if there are none. **Forecast** can apply a model to another coin's data.
 
 ## Project layout
 

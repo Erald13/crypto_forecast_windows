@@ -1,20 +1,40 @@
 """
-Per-candle 95% limits for the next 50 x 4h candles (PatchTST).
+Per-candle 95% limits for the next 50 candles (PatchTST).
 
-forecast() returns columns timestamp, lower (LCL), upper (UCL), with the summary
-values in .attrs. There is no median or other central forecast.
+The timeframe (4h, 1h or 15m) is chosen in Settings. forecast() returns columns
+timestamp, lower (LCL), upper (UCL), with the summary values in .attrs. There is
+no median or other central forecast.
 """
 import pandas as pd
 
 from app import progress
+from app.config import BAR_MINUTES, DEFAULT_TIMEFRAME, TIMEFRAMES
 from app.data.cleaner import clean_ohlcv
+from app.data.resampler import resample_ohlcv
 from app.forecasting.features import FEATURES, RECOMMENDED, build_features
 from app.forecasting.patchtst import HEAT_LEVELS, PatchTSTModel, evaluate
 
 MODEL = "quantile"              # default output head
 MODEL_NAMES = {"quantile": "Quantile", "gaussian": "Gaussian"}
-MIN_ROWS = 3000                 # about 500 days of 4h candles
-CHART_HISTORY_BARS = 1500
+MIN_DAYS = 200                  # shortest usable history, in days of candles
+CHART_HISTORY_DAYS = 42         # how much history the chart shows
+LEGACY_TIMEFRAME = "4h"         # models saved before timeframes existed were 4h
+
+
+def timeframe_minutes(name):
+    if name not in TIMEFRAMES:
+        raise ValueError(f"Unknown timeframe '{name}'. Choose 4h, 1h or 15m.")
+    return TIMEFRAMES[name]
+
+
+def _with_defaults(cfg):
+    """Settings saved before timeframes existed have no 'interval'; use the default."""
+    return {"interval": DEFAULT_TIMEFRAME, **cfg}
+
+
+def _hours(minutes, bars):
+    """Length of `bars` candles in hours."""
+    return bars * minutes / 60
 
 
 class Forecaster:
@@ -22,23 +42,32 @@ class Forecaster:
         self.model = model           # "quantile" or "gaussian"
 
         self.trained = {}            # symbol -> checkpoint of the latest model
-        self.cfg = {"seq": 100, "horizon": 50, "features": list(RECOMMENDED)}
+        self.cfg = {"seq": 100, "horizon": 50, "features": list(RECOMMENDED),
+                    "interval": DEFAULT_TIMEFRAME}
 
     def _prepare(self, history, symbol, cfg):
         progress.report("preparing data")
-        df = build_features(clean_ohlcv(history), cfg["features"])
-        if len(df) < MIN_ROWS:
-            raise ValueError(f"{symbol}: need at least {MIN_ROWS} 4h candles, got {len(df)}. "
+        tf = cfg["interval"]
+        minutes = timeframe_minutes(tf)
+        clean = clean_ohlcv(history)
+        if minutes != BAR_MINUTES:
+            progress.report(f"building {tf} candles")
+            clean = resample_ohlcv(clean, minutes, BAR_MINUTES)
+        df = build_features(clean, cfg["features"])
+        min_rows = MIN_DAYS * 24 * 60 // minutes
+        if len(df) < min_rows:
+            raise ValueError(f"{symbol}: need at least {min_rows} {tf} candles, got {len(df)}. "
                              "Choose an earlier 'From' date.")
         return df
 
-    def _checkpoint(self, symbol, model, fitted, metrics, until):
+    def _checkpoint(self, symbol, model, fitted, metrics, until, origin=None):
         self.trained[symbol] = {
-            "symbol": symbol, "output": model.output, "state": fitted.state_dict(),
+            "symbol": origin or symbol,      # the coin the weights were trained on
+            "output": model.output, "state": fitted.state_dict(),
             "metrics": metrics, "trained_until": until.isoformat(), "cfg": model.cfg}
 
     def forecast(self, history, symbol="ASSET"):
-        cfg = dict(self.cfg)
+        cfg = _with_defaults(self.cfg)
         df = self._prepare(history, symbol, cfg)
         n = len(df)
         model = PatchTSTModel(df, self.model, cfg)
@@ -52,12 +81,25 @@ class Forecaster:
         """Forecast with a saved model, optionally training it further first."""
         if "cfg" not in saved:
             raise ValueError("This model is from an earlier version. Train and save it again.")
-        df = self._prepare(history, symbol, saved["cfg"])
+
+        origin = saved.get("symbol", symbol)
+        if retrain and origin != symbol:
+            raise ValueError(f"This model was trained on {origin}. Retrain it on {origin} data.")
+
+        # A saved model always uses the timeframe it was trained on.
+        cfg = {**saved["cfg"], "interval": saved["cfg"].get("interval", LEGACY_TIMEFRAME)}
+        df = self._prepare(history, symbol, cfg)
         n = len(df)
-        model = PatchTSTModel(df, saved["output"], saved["cfg"])
+        model = PatchTSTModel(df, saved["output"], cfg)
         fitted = model.restore(saved["state"])
         metrics, until = saved["metrics"], pd.Timestamp(saved["trained_until"])
         notes = ["Test results are from an earlier version of this model."]
+
+        current = _with_defaults(self.cfg)["interval"]
+        if cfg["interval"] != current:
+            notes.append(f"This model uses {cfg['interval']} candles. "
+                         f"Settings say {current}; the model keeps its own timeframe.")
+
         if retrain:
             if df.index[-1] <= until:
                 raise ValueError("No candles newer than this model's training data.")
@@ -68,14 +110,18 @@ class Forecaster:
                 notes = ["Test results: saved model on new candles, before retraining."]
             fitted = model.retrain(n - 1, saved["state"])
             until = df.index[-1]
-        self._checkpoint(symbol, model, fitted, metrics, until)
+        if origin != symbol:
+            notes.insert(0, f"Model and test results are from {origin}, not {symbol}.")
+        self._checkpoint(symbol, model, fitted, metrics, until, origin)
         return self._result(history, symbol, df, model, fitted, metrics, notes)
 
     def _result(self, history, symbol, df, model, final, metrics, notes):
         n, kind = len(df), model.output
+        tf = model.cfg["interval"]
+        minutes = timeframe_minutes(tf)
         lcl, ucl = model.limits(final, n - 1)
 
-        times = pd.date_range(df.index[-1], periods=model.horizon + 1, freq="4h")[1:]
+        times = pd.date_range(df.index[-1], periods=model.horizon + 1, freq=f"{minutes}min")[1:]
         out = pd.DataFrame({"timestamp": times,
                             "lower": lcl, "upper": ucl})
         for level in HEAT_LEVELS:
@@ -94,15 +140,17 @@ class Forecaster:
         last = float(df["close"].iloc[-1])
         out.attrs = {
             "model": f"PatchTST {MODEL_NAMES[kind]}",
-            "p_up": p_up, "horizon": model.horizon, "hours": 4 * model.horizon,
-            "up_hours": [4 * (i + 1) for i in model.up_steps],
+            "timeframe": tf,
+            "p_up": p_up, "horizon": model.horizon,
+            "hours": _hours(minutes, model.horizon),
+            "up_hours": [_hours(minutes, i + 1) for i in model.up_steps],
             "features": [FEATURES[k][0] for k in model.cfg["features"]],
             "symbol": symbol, "data_source": source, "last_price": last,
             "last_timestamp": df.index[-1], "lcl": float(lcl[-1]), "ucl": float(ucl[-1]),   # at the last candle
             "down_pct": (lcl[-1] / last - 1.0) * 100.0, "up_pct": (ucl[-1] / last - 1.0) * 100.0,
             "recent_series": pd.DataFrame({
-                "timestamp": df.index[-CHART_HISTORY_BARS:],
-                "close": df["close"].to_numpy()[-CHART_HISTORY_BARS:]}),
+                "timestamp": df.index[-CHART_HISTORY_DAYS * 24 * 60 // minutes:],
+                "close": df["close"].to_numpy()[-CHART_HISTORY_DAYS * 24 * 60 // minutes:]}),
             "history_rows": n, "backtest": metrics, "warnings": warnings,
         }
         return out

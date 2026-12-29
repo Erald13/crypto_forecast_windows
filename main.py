@@ -87,6 +87,7 @@ try:
     )
     from app.forecasting.forecaster import MODEL_NAMES, Forecaster
     from app.forecasting.features import FEATURES
+    from app.config import DEFAULT_TIMEFRAME, TIMEFRAMES
     from app.forecasting.model_store import list_models, load_model, save_model
     from app.ui.screens.asset_detail_screen import AssetDetailScreen
     from app.ui.screens.dashboard_screen import DashboardScreen
@@ -595,8 +596,11 @@ class CryptoForecastApp(App):
                     save_model(self._model_folder(), self.forecaster.trained[symbol])
                 elif action in ("use_model", "retrain_model"):
                     saved = load_model(self._model_folder(), request["file"])
-                    history = load_history(symbol, start=request["start"], end=request["end"])
-                    self._histories[symbol] = history
+                    history = self._histories.get(symbol)      # loaded or downloaded earlier
+                    if history is None:
+                        history = load_history(symbol, start=request["start"],
+                                               end=request["end"])
+                        self._histories[symbol] = history
                     forecasts[symbol] = self.forecaster.forecast_saved(
                         history, symbol, saved, retrain=action == "retrain_model")
                 elif action == "train":
@@ -655,6 +659,18 @@ class CryptoForecastApp(App):
 
         seq = field("Input length, 20 to 500 candles", cfg["seq"])
         horizon = field("Target length, 1 to 200 candles", cfg["horizon"])
+
+        panel.add_widget(_wrapped_label("Timeframe", font_size=sp(13)))
+        tf_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
+        current_tf = cfg.get("interval", DEFAULT_TIMEFRAME)
+        tf_buttons = {}
+        for name in TIMEFRAMES:
+            tf_buttons[name] = ToggleButton(text=name, group="timeframe",
+                                            allow_no_selection=False,
+                                            state="down" if name == current_tf else "normal")
+            tf_row.add_widget(tf_buttons[name])
+        panel.add_widget(tf_row)
+
         panel.add_widget(_wrapped_label("Features (* recommended). Close is always used.",
                                         font_size=sp(13)))
         toggles = {}
@@ -671,7 +687,8 @@ class CryptoForecastApp(App):
                 note.text = "Input must be 20-500 and target 1-200."
                 return
             chosen = [k for k, t in toggles.items() if t.state == "down"]
-            self.forecaster.cfg = {"seq": n, "horizon": h, "features": chosen}
+            tf = next((name for name, b in tf_buttons.items() if b.state == "down"), current_tf)
+            self.forecaster.cfg = {"seq": n, "horizon": h, "features": chosen, "interval": tf}
             self._save_pref("settings", self.forecaster.cfg)
             self.dashboard.show_message("Settings saved. Tap Train to use them.")
             modal.dismiss()
@@ -707,6 +724,8 @@ class CryptoForecastApp(App):
         def pick(chosen, name):
             modal.dismiss()
             symbol = name.split("_")[0]
+            if chosen == "use_model":
+                symbol = self._forecast_target(symbol)
             self.dashboard.ticker_input.text = symbol
             self.run_action(chosen, dict(typed, tickers=symbol, file=name))
 
@@ -738,6 +757,16 @@ class CryptoForecastApp(App):
                                 on_release=lambda *_: modal.dismiss()))
         modal.add_widget(panel)
         modal.open()
+
+    def _forecast_target(self, model_symbol):
+        """
+        The coin a saved model should forecast. Its own coin if that data is on the
+        dashboard, otherwise the selected coin's data (for example after Load data).
+        """
+        if model_symbol in self.dashboard.assets and model_symbol in self._histories:
+            return model_symbol
+        focus = self.dashboard.focus_symbol
+        return focus if focus in self._histories else model_symbol
 
     def _updated_history(self, folder, symbol, forecast):
         """Saved data (if any) plus the newest candles. Works offline with saved data."""
