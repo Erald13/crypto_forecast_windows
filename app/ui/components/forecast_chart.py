@@ -62,6 +62,10 @@ def heat_bands(forecast):
 
 
 WAVE_COLOUR = (1.0, 0.86, 0.20, 1)
+RSI_COLOUR = (0.72, 0.55, 1.00, 1)
+RSI_SMA_COLOUR = (1.00, 0.78, 0.38, 1)
+RSI_SHARE = 0.28              # part of the chart height used by the RSI panel
+RSI_LEVELS = (30, 50, 80)
 
 
 def wave_points(forecast, shown, key="waves"):
@@ -79,6 +83,12 @@ def sma_lines(forecast, shown):
     """The two SMA series for the `shown` history rows, or [] when the feature is off."""
     sma = forecast.attrs.get("sma")
     return [values[-shown:] for values in sma[2:]] if sma else []
+
+
+def rsi_series(forecast, shown):
+    """[RSI, SMA of RSI] for the `shown` history rows, or [] when no RSI feature is on."""
+    rsi = forecast.attrs.get("rsi")
+    return [values[-shown:] for values in rsi] if rsi else []
 
 
 def _hex(color):
@@ -125,6 +135,8 @@ class ForecastChart(Widget):
         self._median = []                    # 50th percentile, drawn dashed
         self._waves = []                     # Elliott pivots
         self._crosses = []                   # SMA crosses
+        self._rsi_marks = []                 # RSI level crosses
+        self._rsi = []                       # RSI and its SMA, drawn in a lower panel
         self._smas = []                      # fast and slow SMA values
         self._sma_name = ""
         self._input_bars = 0                 # history candles the forecast was built from
@@ -138,7 +150,7 @@ class ForecastChart(Widget):
     # -- data ----------------------------------------------------------------
 
     def set_series(self, history, lower, upper, focus_bars=None, actual=(), heat=(), median=(),
-                   waves=(), crosses=(), smas=(), sma_name="", input_bars=0):
+                   waves=(), crosses=(), smas=(), sma_name="", input_bars=0, rsi_marks=(), rsi=()):
         """
         Load the series. With focus_bars set, the default view shows only that
         many bars of history plus the whole forecast; the rest is reachable by
@@ -152,6 +164,8 @@ class ForecastChart(Widget):
         self._median = list(median)
         self._waves = list(waves)
         self._crosses = list(crosses)
+        self._rsi_marks = list(rsi_marks)
+        self._rsi = list(rsi)
         self._smas = list(smas)
         self._sma_name = sma_name
         self._input_bars = input_bars
@@ -166,6 +180,8 @@ class ForecastChart(Widget):
         self._median = []
         self._waves = []
         self._crosses = []
+        self._rsi_marks = []
+        self._rsi = []
         self._smas = []
         self._input_bars = 0
         self._focus_bars = None
@@ -317,6 +333,11 @@ class ForecastChart(Widget):
 
         left, right = self.x + dp(6), self.right - dp(6)
         bottom, top = self.y + dp(8), self.top - dp(8)
+        rsi_bottom = rsi_top = bottom
+        if self._rsi:                        # the price plot moves up to make room
+            rsi_top = bottom + (top - bottom) * RSI_SHARE
+            bottom = rsi_top + dp(10)
+        self._plot_bottom = bottom - dp(8)   # labels of the price plot stay above this
         if right <= left or top <= bottom:
             return
 
@@ -417,6 +438,10 @@ class ForecastChart(Widget):
 
             self._draw_waves(view_lo, view_hi, px, py)
             self._draw_crosses(view_lo, view_hi, px, py)
+            self._draw_rsi(view_lo, view_hi, px, py)
+            if self._rsi:
+                self._draw_rsi_panel(view_lo, view_hi, px, rsi_bottom, rsi_top,
+                                     first_h, last_h, n_hist)
 
     def _draw_crosses(self, view_lo, view_hi, px, py):
         """A dot and label where SMA 9 crossed SMA 50."""
@@ -432,7 +457,70 @@ class ForecastChart(Widget):
             tx = min(max(x - width / 2, self.x), self.right - width)
             ty = y - height - r if side > 0 else y + r
             Rectangle(texture=text.texture, size=(width, height),
-                      pos=(tx, min(max(ty, self.y), self.top - height)))
+                      pos=(tx, min(max(ty, self._plot_bottom), self.top - height)))
+
+    def _draw_rsi(self, view_lo, view_hi, px, py):
+        """A dot where RSI 14 crossed a level. Text only when zoomed in enough to read it."""
+        show_text = view_hi - view_lo <= 320
+        textures = {}
+        for i, price, label in self._rsi_marks:
+            if not view_lo <= i <= view_hi:
+                continue
+            up = " up " in label
+            Color(*(UP if up else (1.0, 0.42, 0.45, 1)))
+            x, y, r = px(i), py(price), dp(2.5)
+            Ellipse(pos=(x - r, y - r), size=(2 * r, 2 * r))
+            if not show_text:
+                continue
+            if label not in textures:
+                text = CoreLabel(text=label, font_size=sp(9))
+                text.refresh()
+                textures[label] = text.texture
+            width, height = textures[label].size
+            tx = min(max(x - width / 2, self.x), self.right - width)
+            ty = y - height - r if up else y + r
+            Rectangle(texture=textures[label], size=(width, height),
+                      pos=(tx, min(max(ty, self._plot_bottom), self.top - height)))
+
+    def _draw_rsi_panel(self, view_lo, view_hi, px, low, high, first_h, last_h, n_hist):
+        """RSI 14 and its SMA 14 on a 0-100 scale, sharing the price plot's x axis."""
+        def py(v):
+            return low + (high - low) * min(max(v / 100, 0.0), 1.0)
+
+        def write(text, colour, x, y):
+            label = CoreLabel(text=text, font_size=sp(9))
+            label.refresh()
+            Color(*colour)
+            Rectangle(texture=label.texture, size=label.texture.size, pos=(x, y))
+            return label.texture.size[0]
+
+        left, right = self.x + dp(6), self.right - dp(6)
+        for level in RSI_LEVELS:
+            Color(1, 1, 1, 0.12)
+            Line(points=[left, py(level), right, py(level)], width=dp(1))
+            write(str(level), MUTED, right - dp(14), py(level))
+        Color(1, 1, 1, 0.15)
+        now_x = px(n_hist - 1)
+        Line(points=[now_x, low, now_x, high], width=dp(1))
+
+        for values, colour in zip(self._rsi, (RSI_COLOUR, RSI_SMA_COLOUR)):
+            points = [(px(i), py(values[i])) for i in range(first_h, last_h + 1)
+                      if values[i] == values[i]]          # skips missing values
+            if len(points) > 1:
+                Color(*colour)
+                Line(points=_flatten(points), width=dp(1.2))
+
+        for i, _, label in self._rsi_marks:               # where the SMA crossed a level
+            index = int(i)
+            if view_lo <= i <= view_hi and 0 <= index < len(self._rsi[1]):
+                value = self._rsi[1][index]
+                if value == value:
+                    Color(*(UP if " up " in label else (1.0, 0.42, 0.45, 1)))
+                    r = dp(2.5)
+                    Ellipse(pos=(px(i) - r, py(value) - r), size=(2 * r, 2 * r))
+
+        used = write("RSI 14", RSI_COLOUR, left, high - dp(12))
+        write("SMA 14", RSI_SMA_COLOUR, left + used + dp(8), high - dp(12))
 
     def _draw_waves(self, view_lo, view_hi, px, py):
         """Zigzag between pivots, cut at the view edges, with wave labels."""
@@ -455,7 +543,7 @@ class ForecastChart(Widget):
             width, height = text.texture.size
             x = min(max(px(i) - width / 2, self.x), self.right - width)
             y = py(price) + dp(3) if is_high else py(price) - height - dp(3)
-            y = min(max(y, self.y), self.top - height)
+            y = min(max(y, self._plot_bottom), self.top - height)
             Rectangle(texture=text.texture, pos=(x, y), size=(width, height))
 
 
@@ -509,13 +597,15 @@ class ChartPanel(BoxLayout):
 
     def _fit_chart(self, *_):
         wanted = Window.height * PREVIEW_WINDOW_SHARE
-        self.chart.height = min(max(wanted, dp(PREVIEW_HEIGHT_DP)), dp(PREVIEW_MAX_DP))
+        height = min(max(wanted, dp(PREVIEW_HEIGHT_DP)), dp(PREVIEW_MAX_DP))
+        self.chart.height = height / (1 - RSI_SHARE) if self.chart._rsi else height
 
     def show_forecast(self, title, forecast):
         """Show a forecast, or an empty state when forecast is None."""
         self.title.text = title
         if forecast is None:
             self.chart.clear()
+            self._fit_chart()
             for lbl in (self.axis_low, self.axis_high, self.axis_start, self.axis_end):
                 lbl.text = ""
             return
@@ -534,7 +624,10 @@ class ChartPanel(BoxLayout):
             crosses=wave_points(forecast, len(recent), "crosses"),
             smas=sma_lines(forecast, len(recent)),
             sma_name="{}/{}".format(*(forecast.attrs.get("sma") or ("", ""))[:2]),
+            rsi_marks=wave_points(forecast, len(recent), "rsi_marks"),
+            rsi=rsi_series(forecast, len(recent)),
         )
+        self._fit_chart()                    # taller when the RSI panel is shown
         self.axis_low.text = f"LCL at {forecast.attrs.get('hours', 200)}h {fmt_price(forecast.attrs['lcl'])}"
         self.axis_high.text = f"UCL at {forecast.attrs.get('hours', 200)}h {fmt_price(forecast.attrs['ucl'])}"
         self.axis_start.text = fmt_ts(recent["timestamp"].iloc[0], short=True)

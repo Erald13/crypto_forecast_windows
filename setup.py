@@ -1,182 +1,38 @@
-"""
-HDBSCAN clustering of input sequence windows.
+"""cx_Freeze build script.  Run:  python setup.py build_exe"""
+import os
+import sys
 
-Each window (close + features) is averaged into segments, reduced with PCA and clustered.
-A pattern is stored only if it occurred at least MIN_CLUSTER_SIZE separate times
-(windows that do not overlap). Everything else is noise (-1) and is discarded.
+from cx_Freeze import Executable, setup
+from kivy_deps import angle, glew, sdl2
 
-The band starts from the spread of all training outcomes. A matched pattern changes it:
-  outcomes agree on direction  -> narrower (more so when the match is closer)
-  outcomes disagree            -> wider
-"""
-from statistics import NormalDist
+# Large packages can nest too deeply for the default limit of 1000 while cx_Freeze scans them.
+sys.setrecursionlimit(5000)
 
-import numpy as np
-import pandas as pd
-from sklearn.cluster import HDBSCAN
+include_files = [("icon.ico", "icon.ico")]
+if os.path.exists("icon.png"):               # optional window icon
+    include_files.append(("icon.png", "icon.png"))
 
-from app import progress
+# Kivy's window and graphics DLLs sit outside the Python packages, so copy them by hand.
+for dep in (sdl2, glew, angle):
+    for folder in dep.dep_bins:
+        include_files.append((folder, os.path.relpath(folder, sys.prefix)))
+        include_files += [(os.path.join(folder, name), name)        # also beside the exe
+                          for name in os.listdir(folder) if name.lower().endswith(".dll")]
 
-VOL_WINDOW = 100
-MIN_CLUSTER_SIZE = 3
-SEGMENTS, COMPONENTS = 8, 10
-NARROW, WIDEN = 0.4, 0.3        # strongest narrowing and widening of the band
-COVERAGE = 0.95
-HEAT_LEVELS = (80, 50, 20)
+build_exe_options = {
+    "packages": ["app", "kivy", "kivy_deps", "numpy", "pandas", "requests", "certifi",
+                 "sklearn", "scipy", "numba", "llvmlite", "fast_hdbscan", "talib"],
+    "excludes": ["tkinter"],
+    "include_files": include_files,
+    "include_msvcr": True,
+    "build_exe": "build/CryptoForecast",
+}
 
-_coverages = [COVERAGE] + [v / 100 for v in HEAT_LEVELS] + [0.0]
-LEVELS = np.unique(np.round([(1 + s * c) / 2 for c in _coverages for s in (-1, 1)], 6))
-Q = len(LEVELS)
-Z = np.array([NormalDist().inv_cdf(p) for p in LEVELS])
-
-
-class Patterns:
-    """The fitted model: repeated patterns only, plus the general spread."""
-    KEYS = ("mean", "basis", "base", "middle", "centroids", "radius", "count", "center", "p_up")
-
-    def __init__(self, **arrays):
-        for key in self.KEYS:
-            setattr(self, key, np.asarray(arrays[key], dtype=float))
-
-    def state_dict(self):
-        return {key: getattr(self, key).tolist() for key in self.KEYS}
-
-
-class ClusterModel:
-    def __init__(self, df, output, cfg):
-        self.output, self.cfg = output, cfg
-        self.seq, self.horizon = cfg["seq"], cfg["horizon"]
-        h = self.horizon
-        self.up_steps = [max(h // 5 - 1, 0), max(h // 2 - 1, 0), h - 1]
-        self.first = max(self.seq, VOL_WINDOW) - 1
-        self.close = df["close"].to_numpy(float)
-        self.lc = np.log(self.close)
-        self.vol = pd.Series(self.lc).diff().rolling(VOL_WINDOW - 1).std().to_numpy() + 1e-8
-        self.extra = df[cfg["features"]].to_numpy(float)
-        self.scale = np.sqrt(np.arange(1, h + 1))
-
-    def _window(self, t):
-        """One window as segment averages of every channel."""
-        start = t - self.seq + 1
-        price = (self.lc[start:t + 1] - self.lc[t]) / (self.vol[t] * np.sqrt(self.seq))
-        window = np.column_stack([price, self.extra[start:t + 1]])
-        return np.concatenate([part.mean(axis=0) for part in np.array_split(window, SEGMENTS)])
-
-    def _target(self, t):
-        change = self.lc[t + 1:t + self.horizon + 1] - self.lc[t]
-        return change / (self.vol[t] * self.scale)
-
-    def fit(self, end):
-        """Use only cases whose full outcome was complete at `end`."""
-        progress.report(f"{progress.stage}: building windows")
-        rows = np.arange(self.first, end - self.horizon + 1, max(1, self.seq // 10))
-        if len(rows) < 10:
-            raise ValueError("Not enough history for these lengths. Choose an earlier 'From' date.")
-        x = np.array([self._window(t) for t in rows])
-        y = np.array([self._target(t) for t in rows])
-        mean = x.mean(axis=0)
-        basis = np.linalg.svd(x - mean, full_matrices=False)[2][:COMPONENTS]
-        points = (x - mean) @ basis.T
-
-        progress.report(f"{progress.stage}: clustering {len(rows):,} windows")
-        labels = HDBSCAN(min_cluster_size=MIN_CLUSTER_SIZE, min_samples=2,
-                         cluster_selection_method="leaf").fit_predict(points)
-        progress.check()
-
-        gap = max(self.seq, self.horizon)       # neighbouring windows are the same event
-        centroids, radius, count, center, p_up = [], [], [], [], []
-        for label in range(labels.max() + 1):
-            keep = []
-            for i in np.flatnonzero(labels == label):
-                if not keep or rows[i] - rows[keep[-1]] >= gap:
-                    keep.append(i)
-            if len(keep) < MIN_CLUSTER_SIZE:    # happened too few times: noise
-                continue
-            middle = points[keep].mean(axis=0)
-            centroids.append(middle)
-            radius.append(np.linalg.norm(points[keep] - middle, axis=1).max() + 1e-6)
-            count.append(len(keep))
-            outcomes = y[keep]
-            center.append(outcomes.mean(axis=0) if self.output == "gaussian"
-                          else np.median(outcomes, axis=0))
-            p_up.append((outcomes > 0).mean(axis=0))
-
-        if self.output == "gaussian":
-            middle = y.mean(axis=0)
-            base = middle + Z[:, None] * y.std(axis=0)
-        else:
-            middle = np.median(y, axis=0)
-            base = np.quantile(y, LEVELS, axis=0)
-        return Patterns(mean=mean, basis=basis, base=base, middle=middle,
-                        centroids=centroids, radius=radius, count=count,
-                        center=center, p_up=p_up)
-
-    def restore(self, state):
-        return Patterns(**state)
-
-    def retrain(self, end, state):
-        """Clustering cannot continue from weights, so it is rebuilt on all current data."""
-        progress.stage = "retraining"
-        return self.fit(end)
-
-    def _match(self, model, t):
-        """(index, closeness 0.5-1) of the nearest pattern covering this window, or None."""
-        if not len(model.count):
-            return None
-        point = (self._window(t) - model.mean) @ model.basis.T
-        ratio = np.linalg.norm(model.centroids - point, axis=1) / model.radius
-        best = int(np.argmin(ratio))
-        return (best, 1 - ratio[best] / 2) if ratio[best] <= 1 else None
-
-    def _predict(self, model, t):
-        """Scaled quantiles, shape (levels, horizon)."""
-        found = self._match(model, t)
-        if found is None:
-            return model.base
-        i, closeness = found
-        evidence = model.count[i] / (model.count[i] + MIN_CLUSTER_SIZE)
-        agree = np.abs(2 * model.p_up[i] - 1)          # 0 = split, 1 = all one direction
-        width = 1 + evidence * (WIDEN * (1 - agree) - NARROW * agree * closeness)
-        shift = evidence * agree * closeness * (model.center[i] - model.middle)
-        return model.middle + shift + (model.base - model.middle) * width
-
-    def describe(self, model, t):
-        found = self._match(model, t)
-        if found is None:
-            return (f"No repeated pattern matches now ({len(model.count)} stored). "
-                    "Showing the general spread.")
-        i = found[0]
-        return (f"Matched a pattern seen {int(model.count[i])} times; "
-                f"{100 * model.p_up[i][-1]:.0f}% ended higher.")
-
-    def up_probability(self, model, t):
-        pred = self._predict(model, t)
-        return np.array([1 - np.interp(0.0, pred[:, s], LEVELS) for s in self.up_steps])
-
-    def limits(self, model, t, coverage=COVERAGE):
-        """(LCL, UCL) price arrays for each target candle after t."""
-        pred = self._predict(model, t)
-        low = int(np.argmin(np.abs(LEVELS - (1 - coverage) / 2)))
-        band = np.stack([pred[low], pred[Q - 1 - low]]) * self.scale
-        return tuple(self.close[t] * np.exp(band * self.vol[t]))
-
-
-def evaluate(model, test_start, fitted=None):
-    """Share of tested closes inside the limits, on non-overlapping paths."""
-    progress.stage = "test model"
-    if fitted is None:
-        fitted = model.fit(test_start)
-    inside, guesses, actual = [], [], []
-    for t in range(test_start, len(model.close) - model.horizon, model.horizon):
-        progress.report("testing")
-        path = model.close[t + 1:t + model.horizon + 1]
-        lcl, ucl = model.limits(fitted, t)
-        inside.append(np.mean((path >= lcl) & (path <= ucl)))
-        guesses.append(model.up_probability(fitted, t) > 0.5)
-        actual.append(path[model.up_steps] > model.close[t])
-    actual = np.array(actual)
-    correct = 100 * np.mean(np.array(guesses) == actual, axis=0)
-    share_up = 100 * actual.mean(axis=0)
-    common = np.maximum(share_up, 100 - share_up)
-    return {"points": float(100 * np.mean(inside)), "tests": len(inside),
-            "direction": list(zip(correct.tolist(), common.tolist()))}
+setup(
+    name="CryptoForecast",
+    version="1.0.0",
+    description="Crypto Forecast for Windows",
+    options={"build_exe": build_exe_options},
+    executables=[Executable("main.py", base="gui", target_name="CryptoForecast.exe",
+                            icon="icon.ico")],
+)

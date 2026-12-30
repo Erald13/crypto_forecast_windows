@@ -5,9 +5,9 @@
 # Crypto Forecast for Windows
 
 A desktop app that estimates 95% price limits for Binance spot pairs. It finds repeated
-price patterns with **HDBSCAN** clustering. The defaults are **15m candles**, 100 input
-candles and 50 target candles (12.5 hours). Built with Kivy and scikit-learn, and
-packaged with cx_Freeze.
+price patterns with **HDBSCAN** clustering (`fast_hdbscan`). The defaults are **15m candles**, 100 input
+candles and 50 target candles (12.5 hours). Built with Kivy, scikit-learn,
+`fast_hdbscan` and TA-Lib, and packaged with cx_Freeze.
 
 > Educational and statistical tool, not financial advice.
 
@@ -49,7 +49,11 @@ GitHub Actions also builds on every push to `main`. Download the
 
 1. Tap **+** to enter up to 5 tickers (e.g. `BTCUSDT ETHUSDT`) and a date range.
 2. Tap **Apply & Forecast** or **Refresh**. This downloads data and fits the model.
+   Nothing is downloaded or trained until you ask.
 3. Click a coin card for details, or **Expand** for the full chart.
+
+The first training run after opening the app is slower, because `fast_hdbscan` is
+compiled by `numba` at that point.
 
 | Button | What it does |
 |---|---|
@@ -73,6 +77,7 @@ Press Esc to go back; on the dashboard it closes the app.
 | Elliott wave length | 0 (automatic) or 2 to 500 candles | 0 |
 | Fast SMA | 2 to 199 candles | 9 |
 | Slow SMA | 3 to 200 candles, longer than fast | 50 |
+| Semi-slow SMA | between fast and slow | 21 |
 | Minimum occurrences to store a pattern | 3 or more | 10 |
 | Occurrences for the pattern's own 95% bounds | at least the minimum above | 40 |
 
@@ -85,7 +90,8 @@ Close price is always an input.
 
 - **Recommended (on by default):** RSI 14, relative volume, high-low range, taker buy ratio
 - **Others:** volatility change, gap from EMA 50, MACD histogram, rate of change 9,
-  Bollinger position, candle body, relative trade count, Elliott wave count, SMA cross
+  Bollinger position, candle body, relative trade count, Elliott wave count, SMA crosses
+  (fast/slow and fast/semi-slow), SMA values, RSI SMA crosses
 
 The recommendations are starting points and have not been tested against each other.
 
@@ -94,13 +100,35 @@ rule set: wave 2 does not pass the start of wave 1, wave 3 is not the shortest, 
 wave 4 does not overlap wave 1. With no valid count, only the zigzag is shown.
 A turning point appears only after it is confirmed.
 
-**SMA cross** draws the fast SMA (pink) and slow SMA (cyan), and labels each cross.
+**SMA cross** (fast/slow) draws the fast SMA (pink) and slow SMA (cyan), and labels each
+cross.
+
+### RSI
+
+All RSI values come from TA-Lib (RSI 14 of the close price).
+
+**RSI SMA crosses** follow the 14-candle SMA of RSI 14. Each one is a separate input:
+
+| Input | The SMA of RSI |
+|---|---|
+| Up 50 / Down 50 | crosses the 50 line upwards / downwards |
+| Up 80 / Down 80 | crosses into / out of the overbought area |
+| Down 30 / Up 30 | crosses into / out of the oversold area |
+
+An input is strongest on the crossing candle, fades afterwards, and drops to zero when
+the same level is crossed the other way. Averaged RSI rarely reaches 80 or 30, so those
+four signals are uncommon.
+
+When **RSI 14** or any RSI SMA cross is selected, a panel under the price chart shows
+RSI 14 (purple), its SMA 14 (orange) and lines at 30, 50 and 80. Selected crosses are
+marked on both the price chart and the panel.
 
 ## Model
 
 Each input window is averaged into 8 segments per feature, reduced to 10 dimensions
 with PCA, and clustered with HDBSCAN (`min_cluster_size=3`, `min_samples=2`).
-At most 20,000 windows are clustered; long histories are sampled more widely.
+One window is taken every tenth of the input length, so long histories and short inputs
+give many windows and take longer.
 Occurrences closer than the longer of the input and target lengths count as one.
 
 | Separate occurrences | Band |
@@ -129,6 +157,7 @@ Both thresholds are set in **Settings**; the defaults have not been tuned on tes
 - **Forecast** and **Retrain** use the candles in memory, and download only if there are
   none. **Forecast** can apply a model to another coin's data.
 - Models are saved as `.json`. Older `.pt` models cannot be used; train them again.
+- Train again any model that uses **RSI 14** and was saved before the change to TA-Lib.
 
 ## Project layout
 
@@ -142,7 +171,7 @@ app/ui/                 screens, components, styling
 
 ## Files and data
 
-Settings, saved data and forecasts, models, the download cache, `error.log` and `crash.log`
+Settings, saved data and forecasts, models, the download cache, and `error.log`
 are in `%APPDATA%\cryptoforecast`.
 
 ## Known limitations
@@ -156,4 +185,5 @@ are in `%APPDATA%\cryptoforecast`.
 - After **Load forecast**, the percentage range can be relative to the old price.
 - A wide band can score well in testing without being useful.
 - Long targets give few test windows, so their results are less reliable.
+- Forecasts saved before the RSI panel was added show no panel.
 - News or unfamiliar market conditions can push the price far outside the limits.

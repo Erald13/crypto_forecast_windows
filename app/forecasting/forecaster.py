@@ -7,14 +7,15 @@ no median or other central forecast.
 """
 import numpy as np
 import pandas as pd
+import talib
 
 from app import progress
 from app.config import BAR_MINUTES, DEFAULT_TIMEFRAME, TIMEFRAMES
 from app.data.cleaner import clean_ohlcv
 from app.data.resampler import resample_ohlcv
 from app.forecasting import elliott
-from app.forecasting.features import (FEATURES, RECOMMENDED, build_features,
-                                     normalize_features, sma_cross)
+from app.forecasting.features import (FEATURES, RECOMMENDED, RSI_CROSSES, build_features,
+                                     normalize_features, rsi_crosses, sma_cross, ta_rsi)
 from app.forecasting.cluster import HEAT_LEVELS, ClusterModel, evaluate
 
 MODEL = "quantile"              # default output head
@@ -165,8 +166,24 @@ class Forecaster:
             crosses = sma_cross(df["close"], fast, slow)[1]
             marks = [(t, float(df["close"][t]), int(v)) for t, v in crosses[crosses != 0].items()]
 
+        rsi_marks = []              # (time, price, label) for the chart
+        for key, (level, direction, text, _) in RSI_CROSSES.items():
+            if key in model.cfg["features"]:
+                crosses = rsi_crosses(df["close"], level)
+                rsi_marks += [(t, float(df["close"][t]), text)
+                              for t in crosses[crosses == direction].index]
+
+        rsi_lines = None            # (RSI 14, SMA 14 of it) for the chart
+        if {"rsi14", *RSI_CROSSES} & set(model.cfg["features"]):
+            shown = CHART_HISTORY_DAYS * 24 * 60 // minutes
+            rsi = ta_rsi(df["close"]).to_numpy()
+            rsi_lines = (rsi[-shown:].tolist(),
+                         talib.SMA(rsi, timeperiod=14)[-shown:].tolist())
+
         last = float(df["close"].iloc[-1])
         out.attrs = {
+            "rsi": rsi_lines,
+            "rsi_marks": sorted(rsi_marks),
             "waves": waves,
             "crosses": marks,
             "sma": sma,

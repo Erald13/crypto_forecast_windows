@@ -14,7 +14,6 @@ from statistics import NormalDist
 
 import numpy as np
 import pandas as pd
-from sklearn.cluster import HDBSCAN
 
 from app import progress
 
@@ -89,6 +88,8 @@ class ClusterModel:
         points = (x - mean) @ basis.T
 
         progress.report(f"{progress.stage}: clustering {len(rows):,} windows")
+        # Imported here: numba compiles on first use, so the window can open first.
+        from fast_hdbscan import HDBSCAN
         labels = HDBSCAN(min_cluster_size=MIN_CLUSTER_SIZE, min_samples=2,
                          cluster_selection_method="leaf").fit_predict(points)
         progress.check()

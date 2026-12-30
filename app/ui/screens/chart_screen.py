@@ -21,6 +21,7 @@ from app.ui.components.forecast_chart import (
     ZOOM_STEP,
     ForecastChart,
     heat_bands,
+    rsi_series,
     wave_points,
     sma_lines,
 )
@@ -138,6 +139,8 @@ class ChartScreen(Screen):
             crosses=wave_points(forecast, len(recent), "crosses"),
             smas=sma_lines(forecast, len(recent)),
             sma_name="{}/{}".format(*(attrs.get("sma") or ("", ""))[:2]),
+            rsi_marks=wave_points(forecast, len(recent), "rsi_marks"),
+            rsi=rsi_series(forecast, len(recent)),
         )
 
         self.summary_label.text = (

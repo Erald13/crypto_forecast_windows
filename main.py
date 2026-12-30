@@ -13,18 +13,13 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 if getattr(sys, "frozen", False):
     os.environ["KIVY_NO_CONSOLELOG"] = "1"
+    # numba cannot write its compile cache from inside a frozen exe.
+    os.environ["FAST_HDBSCAN_NUMBA_CACHE"] = "false"
 os.environ["KIVY_NO_ARGS"] = "1"
 
 # A frozen exe can leave site.USER_BASE as None, which crashes kivy_deps on import.
 if getattr(site, "USER_BASE", None) is None:
     site.USER_BASE = os.path.dirname(sys.executable)
-
-# PyTorch must load before Kivy loads its own DLLs, or c10.dll can fail (WinError 1114).
-# A failure here is reported by the guarded app imports below.
-try:
-    import torch  # noqa: F401
-except Exception:
-    pass
 
 # Phone-shaped window. Must be set before kivy.core.window is imported.
 from kivy.config import Config
@@ -281,7 +276,7 @@ class CryptoForecastApp(App):
     # -- setup --------------------------------------------------------------
 
     def _bootstrap(self, *_):
-        """Create screens (once) and kick off the first refresh."""
+        """Create screens (once). Nothing runs until the user asks."""
         self._retry_action = self._bootstrap
         self._remove_screen("error")
 
@@ -316,7 +311,6 @@ class CryptoForecastApp(App):
             self.screen_manager.add_widget(chart)
 
         self.screen_manager.current = "dashboard"
-        self.refresh_forecasts()
 
     # -- navigation ---------------------------------------------------------
 
@@ -379,7 +373,7 @@ class CryptoForecastApp(App):
     def refresh_forecasts(self, *args):
         """
         Load data and forecast. The dashboard passes the typed request
-        ({"tickers", "start", "end"}). With no request (startup, Retry) the
+        ({"tickers", "start", "end"}). With no request (Retry) the
         last valid one is used, or the defaults on the first run.
         """
         self._retry_action = self.refresh_forecasts
