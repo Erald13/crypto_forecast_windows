@@ -1,18 +1,21 @@
 """
-Per-candle 95% limits for the next 50 candles (PatchTST).
+Per-candle 95% limits for the next 50 candles (HDBSCAN patterns).
 
 The timeframe (4h, 1h or 15m) is chosen in Settings. forecast() returns columns
 timestamp, lower (LCL), upper (UCL), with the summary values in .attrs. There is
 no median or other central forecast.
 """
+import numpy as np
 import pandas as pd
 
 from app import progress
 from app.config import BAR_MINUTES, DEFAULT_TIMEFRAME, TIMEFRAMES
 from app.data.cleaner import clean_ohlcv
 from app.data.resampler import resample_ohlcv
-from app.forecasting.features import FEATURES, RECOMMENDED, build_features
-from app.forecasting.patchtst import HEAT_LEVELS, PatchTSTModel, evaluate
+from app.forecasting import elliott
+from app.forecasting.features import (FEATURES, RECOMMENDED, build_features,
+                                     normalize_features, sma_cross)
+from app.forecasting.cluster import HEAT_LEVELS, ClusterModel, evaluate
 
 MODEL = "quantile"              # default output head
 MODEL_NAMES = {"quantile": "Quantile", "gaussian": "Gaussian"}
@@ -29,7 +32,7 @@ def timeframe_minutes(name):
 
 def _with_defaults(cfg):
     """Settings saved before timeframes existed have no 'interval'; use the default."""
-    return {"interval": DEFAULT_TIMEFRAME, **cfg}
+    return {"interval": DEFAULT_TIMEFRAME, **cfg, "features": normalize_features(cfg["features"])}
 
 
 def _hours(minutes, bars):
@@ -53,7 +56,9 @@ class Forecaster:
         if minutes != BAR_MINUTES:
             progress.report(f"building {tf} candles")
             clean = resample_ohlcv(clean, minutes, BAR_MINUTES)
-        df = build_features(clean, cfg["features"])
+        df = build_features(clean, cfg["features"], cfg.get("wave", 0),
+                            (cfg.get("sma_fast", 9), cfg.get("sma_slow", 50)),
+                            semi=cfg.get("sma_semi", 21))
         min_rows = MIN_DAYS * 24 * 60 // minutes
         if len(df) < min_rows:
             raise ValueError(f"{symbol}: need at least {min_rows} {tf} candles, got {len(df)}. "
@@ -70,7 +75,7 @@ class Forecaster:
         cfg = _with_defaults(self.cfg)
         df = self._prepare(history, symbol, cfg)
         n = len(df)
-        model = PatchTSTModel(df, self.model, cfg)
+        model = ClusterModel(df, self.model, cfg)
         metrics = evaluate(model, int(n * 0.70))
         progress.stage = "final model"
         final = model.fit(n - 1)
@@ -79,7 +84,7 @@ class Forecaster:
 
     def forecast_saved(self, history, symbol, saved, retrain=False):
         """Forecast with a saved model, optionally training it further first."""
-        if "cfg" not in saved:
+        if "cfg" not in saved or "bounds" not in saved.get("state", {}):
             raise ValueError("This model is from an earlier version. Train and save it again.")
 
         origin = saved.get("symbol", symbol)
@@ -87,10 +92,11 @@ class Forecaster:
             raise ValueError(f"This model was trained on {origin}. Retrain it on {origin} data.")
 
         # A saved model always uses the timeframe it was trained on.
-        cfg = {**saved["cfg"], "interval": saved["cfg"].get("interval", LEGACY_TIMEFRAME)}
+        cfg = {**saved["cfg"], "features": normalize_features(saved["cfg"]["features"]),
+               "interval": saved["cfg"].get("interval", LEGACY_TIMEFRAME)}
         df = self._prepare(history, symbol, cfg)
         n = len(df)
-        model = PatchTSTModel(df, saved["output"], cfg)
+        model = ClusterModel(df, saved["output"], cfg)
         fitted = model.restore(saved["state"])
         metrics, until = saved["metrics"], pd.Timestamp(saved["trained_until"])
         notes = ["Test results are from an earlier version of this model."]
@@ -124,22 +130,47 @@ class Forecaster:
         times = pd.date_range(df.index[-1], periods=model.horizon + 1, freq=f"{minutes}min")[1:]
         out = pd.DataFrame({"timestamp": times,
                             "lower": lcl, "upper": ucl})
-        for level in HEAT_LEVELS:
-            out[f"lo{level}"], out[f"hi{level}"] = model.limits(final, n - 1, coverage=level / 100)
-
-        out["median"] = model.limits(final, n - 1, coverage=0.0)[0]
+        # Heatmap and median come only from a stored pattern. With no match, the band is the
+        # general spread, so these are left out and the chart skips them.
+        if model._match(final, n - 1) is not None:
+            for level in HEAT_LEVELS:
+                out[f"lo{level}"], out[f"hi{level}"] = model.limits(final, n - 1, coverage=level / 100)
+            out["median"] = model.limits(final, n - 1, coverage=0.0)[0]
         p_up = [float(100 * p) for p in model.up_probability(final, n - 1)]
 
         source = history.attrs.get("data_source", "unknown")
-        warnings = list(notes)
+        warnings = list(notes) + [model.describe(final, n - 1)]
         if metrics["points"] < 90:
             warnings.append("Limits broke more often than planned in testing.")
         if source == "stale-cache":
             warnings.append("Showing cached data because the network is unavailable.")
 
+        waves = []                  # (time, price, label) for the chart
+        if "elliott" in model.cfg["features"]:
+            lc = np.log(df["close"])
+            vol = lc.diff().rolling(100, min_periods=50).std() + 1e-8
+            _, pivots, labels = elliott.analyse(lc.to_numpy(), vol.to_numpy(),
+                                                   model.cfg.get("wave", 0))
+            waves = [(df.index[i], float(df["close"].iloc[i]), labels.get(i, "")) for i in pivots]
+            if not labels:
+                warnings.append("No valid Elliott count now; showing the zigzag only.")
+
+        marks = []                  # (time, price, +1 up / -1 down) for the chart
+        sma = None                  # (fast, slow, fast values, slow values)
+        if {"sma_cross_up", "sma_cross_down"} & set(model.cfg["features"]):
+            fast, slow = model.cfg.get("sma_fast", 9), model.cfg.get("sma_slow", 50)
+            shown = CHART_HISTORY_DAYS * 24 * 60 // minutes
+            sma = (fast, slow) + tuple(df["close"].rolling(n).mean().iloc[-shown:].tolist()
+                                       for n in (fast, slow))
+            crosses = sma_cross(df["close"], fast, slow)[1]
+            marks = [(t, float(df["close"][t]), int(v)) for t, v in crosses[crosses != 0].items()]
+
         last = float(df["close"].iloc[-1])
         out.attrs = {
-            "model": f"PatchTST {MODEL_NAMES[kind]}",
+            "waves": waves,
+            "crosses": marks,
+            "sma": sma,
+            "model": f"HDBSCAN {MODEL_NAMES[kind]}",
             "timeframe": tf,
             "p_up": p_up, "horizon": model.horizon,
             "hours": _hours(minutes, model.horizon),
@@ -152,5 +183,6 @@ class Forecaster:
                 "timestamp": df.index[-CHART_HISTORY_DAYS * 24 * 60 // minutes:],
                 "close": df["close"].to_numpy()[-CHART_HISTORY_DAYS * 24 * 60 // minutes:]}),
             "history_rows": n, "backtest": metrics, "warnings": warnings,
+            "input_bars": model.seq,
         }
         return out

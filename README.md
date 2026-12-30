@@ -4,27 +4,28 @@
 
 # Crypto Forecast for Windows
 
-A desktop app that estimates 95% price limits for Binance spot pairs on **4h candles**,
-using a PatchTST encoder. By default it reads 100 candles and predicts the next 50
-(200 hours). Built with Kivy and PyTorch, and packaged with cx_Freeze.
+A desktop app that estimates 95% price limits for Binance spot pairs. It finds repeated
+price patterns with **HDBSCAN** clustering. The defaults are **15m candles**, 100 input
+candles and 50 target candles (12.5 hours). Built with Kivy and scikit-learn, and
+packaged with cx_Freeze.
 
 > Educational and statistical tool, not financial advice.
 
 ## Screenshot
 
 <p align="center">
-  <img src="screenshot.png" alt="Expanded BTC chart with 95% limits and later actual prices" width="800">
+  <img src="screenshot.png" alt="Expanded DYDX chart with SMA lines, cross labels and 95% limits" width="800">
 </p>
 
-A saved BTC forecast loaded later. Blue is the price before the forecast and white is
-what happened afterwards. Green lines are the 95% limits and the dashed line is the
-median. **Now** shows the latest price, not the price when the forecast was made.
+A saved DYDX forecast loaded later. Blue is the price before the forecast and white is
+what happened afterwards. Pink and cyan are the fast and slow SMAs, with their crosses
+labelled. Green lines are the 95% limits and the dashed line is the median.
+**Now** shows the latest price, not the price when the forecast was made.
 
 ## Requirements
 
 - Windows, 64-bit
 - Python 3.11 to run from source or build
-- Microsoft Visual C++ Redistributable (x64), needed by PyTorch
 - Internet connection to download market data
 
 ## Run from source
@@ -47,76 +48,112 @@ GitHub Actions also builds on every push to `main`. Download the
 ## Using the app
 
 1. Tap **+** to enter up to 5 tickers (e.g. `BTCUSDT ETHUSDT`) and a date range.
-2. Tap **Apply & Forecast** or **Refresh**. This downloads data and trains the model.
+2. Tap **Apply & Forecast** or **Refresh**. This downloads data and fits the model.
 3. Click a coin card for details, or **Expand** for the full chart.
 
 | Button | What it does |
 |---|---|
-| Train | Trains on the data in memory |
+| Train | Tests and fits the model on the data in memory |
 | Save data / Load data | Saves candles as a new file, or loads one from the list |
 | Save forecast / Load forecast | Saves a forecast, or loads one and compares it with new prices |
-| Save model / Load model | Saves a trained model; a saved one can **Forecast** or **Retrain** |
-| Settings | Sets input length, target length and features |
-| Model | Switches between **Quantile** (default) and **Gaussian** output |
+| Save model / Load model | Saves fitted patterns; a saved model can **Forecast** or **Retrain** |
+| Settings | Lengths, timeframe, wave length, SMA lengths and features |
+| Model | Switches between **Quantile** (default) and **Gaussian** |
 
 Every saved list has a **Delete** button, which asks for confirmation.
 Press Esc to go back; on the dashboard it closes the app.
 
-## Model
-
-A PatchTST encoder cuts each input series into overlapping patches. All channels share
-one Transformer encoder, and a small head predicts every future candle at once.
-
-- **Quantile:** predicts percentile levels, trained with pinball loss.
-- **Gaussian:** predicts a mean and standard deviation, trained with negative log likelihood.
+## Settings
 
 | Setting | Range | Default |
 |---|---|---|
 | Input length | 20 to 500 candles | 100 |
 | Target length | 1 to 200 candles | 50 |
+| Timeframe | 4h, 1h, 15m | 15m |
+| Elliott wave length | 0 (automatic) or 2 to 500 candles | 0 |
+| Fast SMA | 2 to 199 candles | 9 |
+| Slow SMA | 3 to 200 candles, longer than fast | 50 |
+| Minimum occurrences to store a pattern | 3 or more | 10 |
+| Occurrences for the pattern's own 95% bounds | at least the minimum above | 40 |
 
-Close price is always an input. Optional features:
+The default history is 12 months. At least 200 days of usable candles are needed
+(19,200 at 15m, 4,800 at 1h, 1,200 at 4h).
 
-- **Recommended (default):** RSI 14, relative volume, high-low range, taker buy ratio
+## Features
+
+Close price is always an input.
+
+- **Recommended (on by default):** RSI 14, relative volume, high-low range, taker buy ratio
 - **Others:** volatility change, gap from EMA 50, MACD histogram, rate of change 9,
-  Bollinger position, candle body, relative trade count
+  Bollinger position, candle body, relative trade count, Elliott wave count, SMA cross
 
 The recommendations are starting points and have not been tested against each other.
 
-At least 3,000 usable candles are needed. The default history is 48 months.
+**Elliott wave count** draws a zigzag labelled 0 to 5, then A to C. It uses a simplified
+rule set: wave 2 does not pass the start of wave 1, wave 3 is not the shortest, and
+wave 4 does not overlap wave 1. With no valid count, only the zigzag is shown.
+A turning point appears only after it is confirmed.
+
+**SMA cross** draws the fast SMA (pink) and slow SMA (cyan), and labels each cross.
+
+## Model
+
+Each input window is averaged into 8 segments per feature, reduced to 10 dimensions
+with PCA, and clustered with HDBSCAN (`min_cluster_size=3`, `min_samples=2`).
+At most 20,000 windows are clustered; long histories are sampled more widely.
+Occurrences closer than the longer of the input and target lengths count as one.
+
+| Separate occurrences | Band |
+|---|---|
+| Under the minimum (10) | Pattern is not stored; the general spread is used |
+| From the minimum up to the bounds size (10 to 39) | General spread, shifted and resized by direction agreement |
+| Bounds size or more (40) | The pattern's own 95% range |
+
+Below the bounds size, agreement on direction narrows the band (more for a closer
+match) and disagreement widens it. A new window that matches no stored pattern gets the
+general spread.
+
+- **Quantile:** uses percentiles of past outcomes.
+- **Gaussian:** uses the mean and standard deviation.
+
+Both thresholds are set in **Settings**; the defaults have not been tuned on test data.
 
 ## Testing and retraining
 
-- **Train** tests the model on the last 30% of history, then trains a final model.
+- **Train** tests the model on the last 30% of history, then fits a final model.
   It reports how many prices fell inside the limits (target 95%) and how often the
   direction was right.
-- **Retrain** continues from saved weights for 3 epochs on the loaded history. If there
-  are enough new candles, the saved model is tested on them first.
-- A saved model keeps its own lengths and features, whatever Settings says.
-- **Forecast** and **Retrain** use the candles in memory (for example after **Load data**),
-  and download only if there are none. **Forecast** can apply a model to another coin's data.
+- **Retrain** rebuilds the patterns from the loaded history. If there are enough new
+  candles, the saved model is tested on them first.
+- A saved model keeps its own settings, whatever **Settings** says.
+- **Forecast** and **Retrain** use the candles in memory, and download only if there are
+  none. **Forecast** can apply a model to another coin's data.
+- Models are saved as `.json`. Older `.pt` models cannot be used; train them again.
 
 ## Project layout
 
 ```text
 main.py                 app entry point
 setup.py, build.bat     build scripts
-app/data/               download, cleaning, saved files
-app/forecasting/        features, PatchTST, forecaster, saved models
+app/data/               download, cleaning, resampling, saved files
+app/forecasting/        features, Elliott waves, clustering, forecaster, saved models
 app/ui/                 screens, components, styling
 ```
 
 ## Files and data
 
-Settings, saved data and forecasts, models, the download cache and `error.log`
+Settings, saved data and forecasts, models, the download cache, `error.log` and `crash.log`
 are in `%APPDATA%\cryptoforecast`.
 
 ## Known limitations
 
+- **Load forecast** on 1h or 4h compares against the wrong closes (the first 15 minutes
+  of each candle), so its inside count and actual-price line are not reliable.
+- Some labels in the app still say "4h" when another timeframe is selected.
+- Patterns that repeat often enough to be stored can be rare, especially on 4h.
 - **Train** reuses data in memory. After changing dates, use **Refresh**.
 - Gaps in the candle data are not handled; rows on both sides are treated as consecutive.
 - After **Load forecast**, the percentage range can be relative to the old price.
 - A wide band can score well in testing without being useful.
 - Long targets give few test windows, so their results are less reliable.
 - News or unfamiliar market conditions can push the price far outside the limits.
-- Model files from before the Settings button was added cannot be loaded.

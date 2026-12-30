@@ -275,7 +275,7 @@ class DashboardScreen(Screen):
             self.apply_btn.set_fill(BUTTON_BUSY, text_color=MUTED)
             self.refresh_btn.text = STOP_LABEL
             self.refresh_btn.set_fill(DOWN, text_color=TEXT)
-            self.status_label.text = "Downloading Binance data and training PatchTST..."
+            self.status_label.text = "Downloading Binance data and finding patterns..."
             if self._dots_event is None:
                 self._dots_event = Clock.schedule_interval(self._tick_dots,
                                                            DOT_INTERVAL_SECONDS)

@@ -21,6 +21,8 @@ from app.ui.components.forecast_chart import (
     ZOOM_STEP,
     ForecastChart,
     heat_bands,
+    wave_points,
+    sma_lines,
 )
 from app.ui.layout import (
     CARD,
@@ -131,6 +133,11 @@ class ChartScreen(Screen):
             actual=attrs.get("actual", []),
             heat=heat_bands(forecast),
             median=forecast["median"].tolist() if "median" in forecast else [],
+            input_bars=forecast.attrs.get("input_bars", 0),
+            waves=wave_points(forecast, len(recent)),
+            crosses=wave_points(forecast, len(recent), "crosses"),
+            smas=sma_lines(forecast, len(recent)),
+            sma_name="{}/{}".format(*(attrs.get("sma") or ("", ""))[:2]),
         )
 
         self.summary_label.text = (

@@ -3,7 +3,7 @@ kivy_deps.sdl2
 kivy_deps.glew
 kivy_deps.angle
 numpy
-torch
+scikit-learn>=1.3
 pandas
 requests
 cx_Freeze>=8,<9

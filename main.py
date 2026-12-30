@@ -648,7 +648,9 @@ class CryptoForecastApp(App):
     def _show_settings(self):
         cfg = self.forecaster.cfg
         modal = ModalView(size_hint=(0.94, 0.95))
-        panel = BoxLayout(orientation="vertical", spacing=dp(4), padding=dp(12))
+        panel = BoxLayout(orientation="vertical", spacing=dp(4), padding=dp(12),
+                          size_hint_y=None)
+        panel.bind(minimum_height=panel.setter("height"))
 
         def field(label, value):
             panel.add_widget(_wrapped_label(label, font_size=sp(13)))
@@ -659,6 +661,19 @@ class CryptoForecastApp(App):
 
         seq = field("Input length, 20 to 500 candles", cfg["seq"])
         horizon = field("Target length, 1 to 200 candles", cfg["horizon"])
+
+        wave = field("Elliott wave length in candles, 2 to 500 (0 = automatic)",
+                     cfg.get("wave", 0))
+
+        fast = field("Fast SMA length, 2 to 199 candles", cfg.get("sma_fast", 9))
+        slow = field("Slow SMA length, 3 to 200 candles", cfg.get("sma_slow", 50))
+        semi_box = field("Semi-slow SMA length, between fast and slow (for the cross feature)",
+                         cfg.get("sma_semi", 21))
+
+        min_occ = field("Minimum occurrences to store a pattern, 3 or more",
+                        cfg.get("min_occ", 10))
+        own = field("Occurrences for the pattern's own 95% bounds",
+                    cfg.get("own_bounds", 40))
 
         panel.add_widget(_wrapped_label("Timeframe", font_size=sp(13)))
         tf_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
@@ -671,12 +686,19 @@ class CryptoForecastApp(App):
             tf_row.add_widget(tf_buttons[name])
         panel.add_widget(tf_row)
 
-        panel.add_widget(_wrapped_label("Features (* recommended). Close is always used.",
+        panel.add_widget(_wrapped_label("Inputs (* recommended). Highlighted = selected.",
                                         font_size=sp(13)))
+        close_toggle = ToggleButton(text="Close price (price path)",
+                                    state="down" if cfg.get("use_close", True) else "normal",
+                                    size_hint_y=None, height=dp(34))
+        panel.add_widget(close_toggle)
+        from app.forecasting.features import normalize_features
+        selected = normalize_features(cfg["features"])
         toggles = {}
         for key, (label, best) in FEATURES.items():
             toggles[key] = ToggleButton(text=label + (" *" if best else ""),
-                                        state="down" if key in cfg["features"] else "normal")
+                                        state="down" if key in selected else "normal",
+                                        size_hint_y=None, height=dp(34))
             panel.add_widget(toggles[key])
         note = _wrapped_label("Highlighted = selected", font_size=sp(12))
         panel.add_widget(note)
@@ -686,9 +708,29 @@ class CryptoForecastApp(App):
             if not (20 <= n <= 500 and 1 <= h <= 200):
                 note.text = "Input must be 20-500 and target 1-200."
                 return
+            w = int(wave.text or 0)
+            if not (w == 0 or 2 <= w <= 500):
+                note.text = "Wave length must be 0 or 2-500."
+                return
+            f, s = int(fast.text or 0), int(slow.text or 0)
+            semi_len = int(semi_box.text or 0)
+            if not 2 <= f < s <= 200 or not f < semi_len < s:
+                note.text = "SMA: 2 to 200, and fast < semi-slow < slow."
+                return
+            m, b = int(min_occ.text or 0), int(own.text or 0)
+            if not 3 <= m <= b:
+                note.text = "Minimum must be 3 or more, and the bounds size not below it."
+                return
             chosen = [k for k, t in toggles.items() if t.state == "down"]
+            use_close = close_toggle.state == "down"
+            if not use_close and not chosen:
+                note.text = "Select at least one input when the close price is off."
+                return
             tf = next((name for name, b in tf_buttons.items() if b.state == "down"), current_tf)
-            self.forecaster.cfg = {"seq": n, "horizon": h, "features": chosen, "interval": tf}
+            self.forecaster.cfg = {"seq": n, "horizon": h, "features": chosen, "interval": tf,
+                                   "wave": w, "sma_fast": f, "sma_slow": s,
+                                   "min_occ": m, "own_bounds": b, "use_close": use_close,
+                                   "sma_semi": semi_len}
             self._save_pref("settings", self.forecaster.cfg)
             self.dashboard.show_message("Settings saved. Tap Train to use them.")
             modal.dismiss()
@@ -697,7 +739,9 @@ class CryptoForecastApp(App):
         buttons.add_widget(Button(text="Apply", on_release=apply))
         buttons.add_widget(Button(text="Close", on_release=lambda *_: modal.dismiss()))
         panel.add_widget(buttons)
-        modal.add_widget(panel)
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        scroll.add_widget(panel)
+        modal.add_widget(scroll)
         modal.open()
 
     def _model_folder(self):

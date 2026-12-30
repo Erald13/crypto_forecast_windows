@@ -19,8 +19,11 @@ panned back through the rest.
 
 import math
 
+import pandas as pd
+
+from kivy.core.text import Label as CoreLabel
 from kivy.core.window import Window
-from kivy.graphics import Color, Ellipse, Line, Mesh
+from kivy.graphics import Color, Ellipse, Line, Mesh, Rectangle
 from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.widget import Widget
@@ -58,6 +61,26 @@ def heat_bands(forecast):
             for level, colour in HEAT_LAYERS if f"lo{level}" in forecast]
 
 
+WAVE_COLOUR = (1.0, 0.86, 0.20, 1)
+
+
+def wave_points(forecast, shown, key="waves"):
+    """[(bar, price, label)] with bar counted from the first of the `shown` history rows."""
+    full = pd.Index(forecast.attrs["recent_series"]["timestamp"])
+    offset = len(full) - shown
+    return [(int(full.searchsorted(t)) - offset, price, label)
+            for t, price, label in forecast.attrs.get(key, []) if t >= full[0]]
+
+
+SMA_COLOURS = ((1.0, 0.45, 0.80, 1), (0.20, 0.85, 0.90, 1))    # fast, slow
+
+
+def sma_lines(forecast, shown):
+    """The two SMA series for the `shown` history rows, or [] when the feature is off."""
+    sma = forecast.attrs.get("sma")
+    return [values[-shown:] for values in sma[2:]] if sma else []
+
+
 def _hex(color):
     """(r, g, b, a) floats -> 'rrggbb' for label markup."""
     return "%02x%02x%02x" % tuple(int(round(v * 255)) for v in color[:3])
@@ -68,7 +91,11 @@ LEGEND_MARKUP = (
     f"[color={_hex(ACCENT)}]Actual[/color]   "
     f"[color={_hex(UP)}]95% limits[/color]   "
     f"[color=ff8c26]Warmer: nearer the middle[/color]   "
-    f"[color=cca6ff]Dashed: median[/color]"
+    f"[color=cca6ff]Dashed: median[/color]   "
+    f"[color=8fbfff]Shaded: input window[/color]   "
+    f"[color={_hex(WAVE_COLOUR)}]Waves[/color]   "
+    f"[color={_hex(SMA_COLOURS[0])}]Fast SMA[/color]   "
+    f"[color={_hex(SMA_COLOURS[1])}]Slow SMA[/color]"
 )
 
 
@@ -96,6 +123,11 @@ class ForecastChart(Widget):
         self._actual = []                    # closes that arrived after a saved forecast
         self._heat = []                      # inner bands for the heatmap
         self._median = []                    # 50th percentile, drawn dashed
+        self._waves = []                     # Elliott pivots
+        self._crosses = []                   # SMA crosses
+        self._smas = []                      # fast and slow SMA values
+        self._sma_name = ""
+        self._input_bars = 0                 # history candles the forecast was built from
         self._view = None                    # (lo, hi) in bar units; None = full view
         self._focus_bars = None              # history bars shown by the default view
         self._touches = {}                   # uid -> (x, y) for drag and pinch
@@ -105,7 +137,8 @@ class ForecastChart(Widget):
 
     # -- data ----------------------------------------------------------------
 
-    def set_series(self, history, lower, upper, focus_bars=None, actual=(), heat=(), median=()):
+    def set_series(self, history, lower, upper, focus_bars=None, actual=(), heat=(), median=(),
+                   waves=(), crosses=(), smas=(), sma_name="", input_bars=0):
         """
         Load the series. With focus_bars set, the default view shows only that
         many bars of history plus the whole forecast; the rest is reachable by
@@ -117,6 +150,11 @@ class ForecastChart(Widget):
         self._actual = list(actual)
         self._heat = list(heat)
         self._median = list(median)
+        self._waves = list(waves)
+        self._crosses = list(crosses)
+        self._smas = list(smas)
+        self._sma_name = sma_name
+        self._input_bars = input_bars
         self._focus_bars = focus_bars
         self._view = None
         self._apply_default_view()
@@ -126,6 +164,10 @@ class ForecastChart(Widget):
         self._actual = []
         self._heat = []
         self._median = []
+        self._waves = []
+        self._crosses = []
+        self._smas = []
+        self._input_bars = 0
         self._focus_bars = None
         self._view = None
         self._redraw()
@@ -259,6 +301,8 @@ class ForecastChart(Widget):
         visible_prices = []
         if last_h >= first_h:
             visible_prices += self._hist[first_h:last_h + 1]
+            for line in self._smas:          # v == v skips missing values
+                visible_prices += [v for v in line[first_h:last_h + 1] if v == v]
         if last_p >= first_p:
             visible_prices += self._lower[first_p:last_p + 1] + self._upper[first_p:last_p + 1]
             visible_prices += self._actual[first_p:last_p + 1]
@@ -290,6 +334,15 @@ class ForecastChart(Widget):
             for frac in (0.25, 0.5, 0.75):
                 y = bottom + (top - bottom) * frac
                 Line(points=[left, y, right, y], width=dp(1))
+
+            # Shaded input window: the history candles the forecast was built from.
+            if self._input_bars > 0:
+                in_lo = max(view_lo, n_hist - self._input_bars)
+                in_hi = min(view_hi, n_hist - 1)
+                if in_hi > in_lo:
+                    x0, x1 = px(in_lo), px(in_hi)
+                    Color(0.55, 0.75, 1.00, 0.12)
+                    Rectangle(pos=(x0, bottom), size=(x1 - x0, top - bottom))
 
             # "Now" divider between actual prices and the projection.
             now_x = px(n_hist - 1)
@@ -354,6 +407,56 @@ class ForecastChart(Widget):
                     later = [now] + [(px(n_hist + j), py(v))
                                      for j, v in enumerate(self._actual[:last_p + 1])]
                     Line(points=_flatten(later), width=dp(1.8))
+
+            for line, colour in zip(self._smas, SMA_COLOURS):
+                points = [(px(i), py(line[i])) for i in range(first_h, last_h + 1)
+                          if line[i] == line[i]]
+                if len(points) > 1:
+                    Color(*colour)
+                    Line(points=_flatten(points), width=dp(1.2))
+
+            self._draw_waves(view_lo, view_hi, px, py)
+            self._draw_crosses(view_lo, view_hi, px, py)
+
+    def _draw_crosses(self, view_lo, view_hi, px, py):
+        """A dot and label where SMA 9 crossed SMA 50."""
+        for i, price, side in self._crosses:
+            if not view_lo <= i <= view_hi:
+                continue
+            Color(*(UP if side > 0 else (1.0, 0.42, 0.45, 1)))
+            x, y, r = px(i), py(price), dp(4)
+            Ellipse(pos=(x - r, y - r), size=(2 * r, 2 * r))
+            text = CoreLabel(text=f"{self._sma_name} {'up' if side > 0 else 'down'}", font_size=sp(10))
+            text.refresh()
+            width, height = text.texture.size
+            tx = min(max(x - width / 2, self.x), self.right - width)
+            ty = y - height - r if side > 0 else y + r
+            Rectangle(texture=text.texture, size=(width, height),
+                      pos=(tx, min(max(ty, self.y), self.top - height)))
+
+    def _draw_waves(self, view_lo, view_hi, px, py):
+        """Zigzag between pivots, cut at the view edges, with wave labels."""
+        Color(*WAVE_COLOUR)
+        for (i0, p0, _), (i1, p1, _) in zip(self._waves, self._waves[1:]):
+            a, b = max(i0, view_lo), min(i1, view_hi)
+            if b <= a:
+                continue
+            ya, yb = (p0 + (p1 - p0) * (i - i0) / (i1 - i0) for i in (a, b))
+            Line(points=[px(a), py(ya), px(b), py(yb)], width=dp(1.2))
+
+        previous = None
+        for i, price, label in self._waves:
+            is_high = previous is not None and price > previous
+            previous = price
+            if not label or not view_lo <= i <= view_hi:
+                continue
+            text = CoreLabel(text=label, font_size=sp(13), bold=True)
+            text.refresh()
+            width, height = text.texture.size
+            x = min(max(px(i) - width / 2, self.x), self.right - width)
+            y = py(price) + dp(3) if is_high else py(price) - height - dp(3)
+            y = min(max(y, self.y), self.top - height)
+            Rectangle(texture=text.texture, pos=(x, y), size=(width, height))
 
 
 class ChartPanel(BoxLayout):
@@ -426,6 +529,11 @@ class ChartPanel(BoxLayout):
             actual=forecast.attrs.get("actual", []),
             heat=heat_bands(forecast),
             median=forecast["median"].tolist() if "median" in forecast else [],
+            input_bars=forecast.attrs.get("input_bars", 0),
+            waves=wave_points(forecast, len(recent)),
+            crosses=wave_points(forecast, len(recent), "crosses"),
+            smas=sma_lines(forecast, len(recent)),
+            sma_name="{}/{}".format(*(forecast.attrs.get("sma") or ("", ""))[:2]),
         )
         self.axis_low.text = f"LCL at {forecast.attrs.get('hours', 200)}h {fmt_price(forecast.attrs['lcl'])}"
         self.axis_high.text = f"UCL at {forecast.attrs.get('hours', 200)}h {fmt_price(forecast.attrs['ucl'])}"
