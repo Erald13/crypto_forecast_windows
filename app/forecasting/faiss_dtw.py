@@ -5,8 +5,8 @@ FAISS retrieval with DTW reranking.
   2. Those candidates are ranked again by DTW, which allows small shifts in time.
 
 The limits are percentiles of what followed the best separate windows. Windows, features,
-neighbour count, minimum and saved format are the same as in kNN-DTW, but past windows
-are sampled more densely, because only a shortlist reaches DTW.
+minimum and saved format are the same as in kNN-DTW. The neighbour count has its own
+setting (faiss_k), and past windows are sampled more densely, because only a shortlist reaches DTW.
 """
 import numpy as np
 
@@ -19,6 +19,7 @@ SHORTLIST = 1000         # candidates FAISS passes to DTW
 class FaissDtwModel(KnnDtwModel):
     stride_divisor = 50
     max_candidates = 8000
+    k_setting = "faiss_k"
 
     def _index(self, model):
         """Exact L2 index over the flattened windows; built once per fitted model."""

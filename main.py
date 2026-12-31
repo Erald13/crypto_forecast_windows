@@ -678,8 +678,12 @@ class CryptoForecastApp(App):
 
         min_occ = field("Minimum occurrences to store a pattern (other models: minimum neighbours), 3 or more",
                         cfg.get("min_occ", 10))
-        own = field("Occurrences for the pattern's own 95% bounds (other models: neighbours used)",
+        own = field("Occurrences for the pattern's own 95% bounds (UCR Suite, Matrix Profile: neighbours used)",
                     cfg.get("own_bounds", 40))
+        knn_box = field("kNN-DTW: separate neighbours used, not below the minimum",
+                        cfg.get("knn_k", cfg.get("own_bounds", 40)))
+        faiss_box = field("FAISS+DTW: separate neighbours used, not below the minimum",
+                          cfg.get("faiss_k", cfg.get("own_bounds", 40)))
 
         panel.add_widget(_wrapped_label("Timeframe", font_size=sp(13)))
         tf_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
@@ -738,6 +742,10 @@ class CryptoForecastApp(App):
             if not 3 <= m <= b:
                 note.text = "Minimum must be 3 or more, and the bounds size not below it."
                 return
+            knn_k, faiss_k = int(knn_box.text or 0), int(faiss_box.text or 0)
+            if min(knn_k, faiss_k) < m:
+                note.text = "kNN-DTW and FAISS+DTW neighbours must not be below the minimum."
+                return
             chosen = [k for k, t in toggles.items() if t.state == "down"]
             use_close = close_toggle.state == "down"
             if not use_close and not chosen:
@@ -747,7 +755,8 @@ class CryptoForecastApp(App):
             self.forecaster.cfg = {"seq": n, "horizon": h, "features": chosen, "interval": tf,
                                    "wave": w, "sma_fast": f, "sma_slow": s,
                                    "min_occ": m, "own_bounds": b, "use_close": use_close,
-                                   "sma_semi": semi_len}
+                                   "sma_semi": semi_len,
+                                   "knn_k": knn_k, "faiss_k": faiss_k}
             self._save_pref("settings", self.forecaster.cfg)
             self._hdbscan_output = ("gaussian" if output_buttons["gaussian"].state == "down"
                                     else "quantile")

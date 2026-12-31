@@ -12,7 +12,7 @@ are percentiles of what followed the nearest separate windows.
                   windows (its distance profile).
 
 Only the close price is used; the feature toggles do not affect these two models.
-The neighbour count and minimum are shared with kNN-DTW.
+The neighbour count is own_bounds; the minimum is min_occ.
 """
 from functools import lru_cache
 
@@ -118,6 +118,8 @@ class History:
 
 class SubsequenceModel(KnnDtwModel):
     """Shared by both models: every past candle is a candidate."""
+
+    k_setting = "own_bounds"
 
     def _index(self, fitted):
         """Z-normalise every past window that has a complete outcome."""

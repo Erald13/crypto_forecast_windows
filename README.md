@@ -79,7 +79,9 @@ Press Esc to go back; on the dashboard it closes the app.
 | Slow SMA | 3 to 200 candles, longer than fast | 50 |
 | Semi-slow SMA | between fast and slow | 21 |
 | Minimum occurrences to store a pattern | 3 or more | 10 |
-| Occurrences for the pattern's own 95% bounds | at least the minimum above | 40 |
+| Occurrences for the pattern's own 95% bounds (also UCR Suite and Matrix Profile neighbours) | at least the minimum above | 40 |
+| kNN-DTW neighbours | at least the minimum above | 40 |
+| FAISS+DTW neighbours | at least the minimum above | 40 |
 
 The default history is 12 months. At least 200 days of usable candles are needed
 (19,200 at 15m, 4,800 at 1h, 1,200 at 4h).
@@ -160,7 +162,7 @@ general spread.
 
 - **kNN-DTW:** does not cluster. It compares the current window with past windows using
   Dynamic Time Warping and takes percentiles of what followed the nearest ones. It uses
-  up to the bounds size (40) of separate neighbours. With fewer than the minimum (10),
+  up to its own neighbour setting (default 40) of separate neighbours. With fewer than the minimum (10),
   it shows the general spread. The table above applies to Quantile and Gaussian only.
 
 - **UCR Suite:** searches the window ending on every past candle for the closest shapes by
@@ -172,6 +174,38 @@ general spread.
   ranks the shortlist again. Uses the selected features.
 
 Both thresholds are set in **Settings**; the defaults have not been tuned on test data.
+
+## How the models compare past windows
+
+A sample is one input window plus what happened in the target candles after it.
+
+| | HDBSCAN | kNN-DTW | FAISS+DTW |
+|---|---|---|---|
+| Base step between windows | input length / 10 | input length / 10 | input length / 50 |
+| Cap on windows | none | 4,000 | 8,000 |
+| Compared at forecast time | stored pattern centres | every sampled window, by DTW | all by FAISS, then the closest 1,000 by DTW |
+| Stores patterns | yes | no | no |
+| Used for the limits | the one matching pattern | nearest separate windows | nearest separate windows from the shortlist |
+
+**Step.** kNN-DTW and FAISS+DTW use the larger of the base step and the step needed to stay
+under the cap (usable candles divided by the cap, rounded up). With 100 input candles and
+BTCUSDT 15m from 2018 to the end of 2026 (about 315,000 candles), that is roughly every 79
+candles for kNN-DTW and every 40 for FAISS+DTW. HDBSCAN always uses its base step.
+
+**Separate windows.** Cases must be at least the longer of the input and target lengths apart.
+
+**How many.** HDBSCAN stores a pattern seen at least 10 times, and uses the pattern's own
+bounds from 40. kNN-DTW and FAISS+DTW each use up to their own neighbour setting (default 40).
+If they find fewer than the minimum (default 10), they show the general spread.
+The chosen neighbours count equally in the limits.
+
+**DTW** is not an input feature. It only measures how alike two windows are, allowing a small
+time shift: 5 of 48 averaged steps, about 10 candles with 100 input candles.
+
+**When HDBSCAN finds no match**, it shows the general spread and does not switch models.
+You can select kNN-DTW or FAISS+DTW with **Model**, then tap **Train**, to get similar cases
+without a clear group. These are the closest cases available, which may still not be very
+similar, so check the test results before relying on them.
 
 ## Testing and retraining
 

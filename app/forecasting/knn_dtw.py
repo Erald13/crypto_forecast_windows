@@ -6,9 +6,10 @@ which allows similar shapes to be a few steps early or late. The limits are perc
 of what happened after the nearest windows.
 
 Neighbours must be at least max(input, target) candles apart, so one event counts once.
-Two settings are shared with the HDBSCAN model:
-  own_bounds  number of neighbours to use (k)
+Settings:
+  knn_k       number of separate neighbours to use (FAISS+DTW has its own, faiss_k)
   min_occ     fewer separate neighbours than this -> general spread of all outcomes
+              (shared with the other models)
 """
 import numpy as np
 
@@ -67,10 +68,12 @@ class KnnDtwModel(ClusterModel):
 
     stride_divisor = 10                  # one past window every input length / this
     max_candidates = MAX_CANDIDATES
+    k_setting = "knn_k"                  # settings entry holding the neighbour count
 
     def __init__(self, df, output, cfg):
         super().__init__(df, output, cfg)
-        self.k = cfg.get("own_bounds", OWN_BOUNDS)
+        # Settings and models saved before this entry existed used own_bounds.
+        self.k = cfg.get(self.k_setting, cfg.get("own_bounds", OWN_BOUNDS))
         self.minimum = cfg.get("min_occ", MIN_OCCURRENCES)
         self.points = min(DTW_POINTS, self.seq)
         self.band = max(1, int(round(self.points * BAND_SHARE)))
