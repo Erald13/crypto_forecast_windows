@@ -296,6 +296,7 @@ class CryptoForecastApp(App):
                 name="dashboard",
                 assets=symbols,
                 on_refresh=self.refresh_forecasts,
+                on_apply=self.apply_request,
                 on_asset_selected=self.open_asset,
                 on_expand=self.open_chart,
                 on_action=self.run_action,
@@ -374,6 +375,23 @@ class CryptoForecastApp(App):
         return False
 
     # -- refresh (background work) -----------------------------------------
+
+    def apply_request(self, typed):
+        """Check and remember the typed tickers and dates. Does not download or forecast."""
+        try:
+            if self._busy:
+                return
+            try:
+                request = self._validate_request(typed)
+            except InputError as exc:
+                self.dashboard.show_input_error(exc)
+                return
+            self._request = request
+            self._save_symbols(request["symbols"])
+            self.dashboard.set_assets(request["symbols"])
+            self.dashboard.show_message("Applied. Tap Forecast to run.")
+        except Exception:
+            self._report_error("apply-request", "Could not apply the settings")
 
     def refresh_forecasts(self, *args):
         """
@@ -617,6 +635,10 @@ class CryptoForecastApp(App):
                                                end=request["end"])
                         self._histories[symbol] = history
                     forecasts[symbol] = self.forecaster.forecast(history, symbol)
+                elif action == "fetch_data":
+                    self._histories[symbol] = load_history(symbol, start=request["start"],
+                                                           end=request["end"])
+                    forecasts.pop(symbol, None)      # the old forecast was made from older data
                 elif action == "save_data":
                     if symbol not in self._histories:
                         raise ValueError("No data in memory. Tap Refresh or Train first.")

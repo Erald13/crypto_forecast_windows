@@ -207,10 +207,10 @@ class DashboardScreen(Screen):
         self.end_input.bind(text=self._update_range_text)
         self._update_range_text()
 
-        # Train, save and load.
+        # Fetch, train, save and load.
         self.action_buttons = []
         for row_items in (
-            (("Train", "train"), ("Save data", "save_data"), ("Load data", "load_data")),
+            (("Fetch data", "fetch_data"), ("Train", "train"), ("Save data", "save_data"), ("Load data", "load_data")),
             (("Save model", "save_model"), ("Load model", "load_model"), ("Settings", "settings")),
             (("Save forecast", "save_forecast"), ("Load forecast", "load_forecast")),
         ):
