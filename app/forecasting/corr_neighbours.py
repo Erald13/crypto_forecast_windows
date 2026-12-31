@@ -1,0 +1,99 @@
+"""
+Neighbour models using Pearson correlation instead of DTW.
+
+  kNN-Corr   compares the current window with every stored window by correlation.
+  FAISS+Corr FAISS shortlists candidates by Euclidean distance (as in FAISS+DTW), then the
+             shortlist is re-ranked by correlation instead of DTW.
+
+Each window is standardised per channel and then flattened, so level and size are ignored.
+Correlation r gives the distance sqrt(2 * (1 - r)), which ranks neighbours the same way
+as the correlation itself. Saved models, settings (knn_k, faiss_k), minimum neighbours,
+gap between neighbours, limits and testing are the same as the DTW versions.
+"""
+import numpy as np
+
+from app import progress
+from app.forecasting.faiss_dtw import SHORTLIST, FaissDtwModel
+from app.forecasting.knn_dtw import KnnDtwModel
+
+
+def profile(windows):
+    """
+    Standardised, flattened form of windows, shape (count, points * channels).
+    Each channel is standardised within its window, then each window is standardised as a
+    whole, so that the dot product of two profiles divided by their length is the correlation.
+    Flat windows become all zeros.
+    """
+    w = np.asarray(windows, dtype=float)
+    centred = w - w.mean(axis=1, keepdims=True)
+    std = centred.std(axis=1, keepdims=True)
+    per_channel = centred / np.where(std > 0, std, np.inf)
+    flat = per_channel.reshape(len(w), -1)
+    centred = flat - flat.mean(axis=1, keepdims=True)
+    std = centred.std(axis=1, keepdims=True)
+    return centred / np.where(std > 0, std, np.inf)
+
+
+def correlation_distances(query, profiles):
+    """sqrt(2 * (1 - r)) between one profile and many profiles. Returns (count,)."""
+    r = (profiles @ query) / query.size
+    return np.sqrt(np.clip(2.0 * (1.0 - r), 0.0, None))
+
+
+class CorrMixin:
+    """
+    Replaces the DTW distance with correlation. Placed first in the class list, so its
+    _match and describe take precedence over the DTW versions.
+    """
+
+    def _profiles(self, model):
+        """Profiles of all stored windows, computed once per fitted model."""
+        if getattr(model, "profiles", None) is None:
+            model.profiles = profile(model.windows)
+        return model.profiles
+
+    def _candidates(self, model, window):
+        """Indices of the windows to compare with. Overridden by FAISS+Corr."""
+        return np.arange(len(model.windows))
+
+    def _pick(self, model, order, distances):
+        """Nearest separate windows, as in kNN-DTW: at least `gap` candles apart."""
+        gap = max(self.seq, self.horizon)
+        chosen = []
+        taken = np.empty(0, dtype=int)
+        for i in order[np.argsort(distances, kind="stable")]:
+            if np.all(np.abs(taken - model.positions[i]) >= gap):
+                chosen.append(i)
+                taken = np.append(taken, model.positions[i])
+                if len(chosen) == self.k:
+                    break
+        return np.array(chosen) if len(chosen) >= self.minimum else None
+
+    def _match(self, model, t):
+        """Indices of the nearest separate windows by correlation, or None when there are too few."""
+        if self._last is not None and self._last[0] is model and self._last[1] == t:
+            return self._last[2]
+        progress.check()
+        window = self._window(t)
+        candidates = self._candidates(model, window)
+        query = profile(window[None])[0]
+        distances = correlation_distances(query, self._profiles(model)[candidates])
+        result = self._pick(model, candidates, distances)
+        self._last = (model, t, result)
+        return result
+
+    def describe(self, model, t):
+        return super().describe(model, t).replace("(DTW)", "(correlation)")
+
+
+class KnnCorrModel(CorrMixin, KnnDtwModel):
+    """kNN with correlation: every stored window is compared with the current one."""
+
+
+class FaissCorrModel(CorrMixin, FaissDtwModel):
+    """FAISS shortlists by Euclidean distance, then correlation re-ranks the shortlist."""
+
+    def _candidates(self, model, window):
+        index = self._index(model)
+        vector = np.ascontiguousarray(window.reshape(1, -1), dtype=np.float32)
+        return index.search(vector, min(SHORTLIST, index.ntotal))[1][0]

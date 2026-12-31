@@ -248,3 +248,29 @@ are in `%APPDATA%\cryptoforecast`.
 - Long targets give few test windows, so their results are less reliable.
 - Forecasts saved before the RSI panel was added show no panel.
 - News or unfamiliar market conditions can push the price far outside the limits.
+
+## Possible use: mean reversion (idea, not tested)
+
+The limits can also be read as a mean-reversion idea. Quantile is the better base, because its
+median and percentiles are less affected by large moves than Gaussian's mean and standard
+deviation.
+
+One possible rule:
+
+- Only when a stored pattern matched with at least 40 occurrences (so the band comes from the
+  pattern itself).
+- If the close is below LCL, consider a long with the median as the target.
+- If the close is above UCL, consider a short with the median as the target.
+
+This is not implemented or backtested in the app, and it is not financial advice. Before using
+it, test it properly:
+
+- A close outside the band can be the start of a trend, not a reversal. Test the opposite rule
+  too, where the breakout is followed.
+- The **points** figure only measures how often price stayed inside the band. It is not a profit
+  measure.
+- Use only models trained on data before each test period. The final forecast is trained on all
+  available data, so testing it on the same data gives misleading results.
+- Include fees, spread and slippage. At 15m, the typical move back to the median can be smaller
+  than the round-trip cost.
+- Count independent trades, not candles. Consecutive candles often give the same signal.

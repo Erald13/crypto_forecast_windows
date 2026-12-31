@@ -1,5 +1,6 @@
 """
-Per-candle 95% limits for the next 50 candles (HDBSCAN, kNN-DTW, UCR Suite, Matrix Profile or FAISS+DTW).
+Per-candle 95% limits for the next 50 candles (HDBSCAN, HDBSCAN with DTW, kNN-DTW,
+UCR Suite, Matrix Profile or FAISS+DTW).
 
 The timeframe (4h, 1h or 15m) is chosen in Settings. forecast() returns columns
 timestamp, lower (LCL), upper (UCL), with the summary values in .attrs. There is
@@ -17,17 +18,23 @@ from app.forecasting import elliott
 from app.forecasting.features import (FEATURES, RECOMMENDED, RSI_CROSSES, build_features,
                                      normalize_features, rsi_crosses, sma_cross, ta_rsi)
 from app.forecasting.cluster import HEAT_LEVELS, ClusterModel, evaluate
+from app.forecasting.cluster_dtw import DtwClusterModel
+from app.forecasting.cluster_corr import CorrClusterModel
+from app.forecasting.corr_neighbours import FaissCorrModel, KnnCorrModel
 from app.forecasting.faiss_dtw import FaissDtwModel
 from app.forecasting.knn_dtw import KnnDtwModel
 from app.forecasting.subsequence import MatrixProfileModel, UcrDtwModel
 
 MODEL = "quantile"              # default output head
-MODEL_NAMES = {"quantile": "Quantile", "gaussian": "Gaussian", "knn_dtw": "kNN-DTW",
-               "ucr_dtw": "UCR Suite", "matrix_profile": "Matrix Profile",
+MODEL_NAMES = {"quantile": "Quantile", "gaussian": "Gaussian", "dtw_hdbscan": "HDBSCAN DTW", "corr_hdbscan": "HDBSCAN Corr", "knn_corr": "kNN-Corr", "faiss_corr": "FAISS+Corr",
+               "knn_dtw": "kNN-DTW", "ucr_dtw": "UCR Suite", "matrix_profile": "Matrix Profile",
                "faiss_dtw": "FAISS+DTW"}
-HDBSCAN_OUTPUTS = ("quantile", "gaussian")
-# Models other than HDBSCAN: key -> (class, entry its saved state must have)
-OTHER_MODELS = {"knn_dtw": (KnnDtwModel, "windows"), "ucr_dtw": (UcrDtwModel, "series"),
+HDBSCAN_OUTPUTS = ("quantile", "gaussian")      # only the plain HDBSCAN outputs; DTW has its own name
+# Models other than plain HDBSCAN: key -> (class, entry its saved state must have)
+OTHER_MODELS = {"dtw_hdbscan": (DtwClusterModel, "bounds"),
+                "corr_hdbscan": (CorrClusterModel, "bounds"),
+                "knn_corr": (KnnCorrModel, "windows"), "faiss_corr": (FaissCorrModel, "windows"),
+                "knn_dtw": (KnnDtwModel, "windows"), "ucr_dtw": (UcrDtwModel, "series"),
                 "matrix_profile": (MatrixProfileModel, "series"),
                 "faiss_dtw": (FaissDtwModel, "windows")}
 MIN_DAYS = 200                  # shortest usable history, in days of candles
@@ -47,7 +54,7 @@ def _with_defaults(cfg):
 
 
 def _new_model(df, kind, cfg):
-    """"quantile" and "gaussian" are HDBSCAN outputs; the other kinds are their own models."""
+    """"quantile", "gaussian" and "dtw_hdbscan" use the HDBSCAN family; the other kinds are their own models."""
     return OTHER_MODELS.get(kind, (ClusterModel, None))[0](df, kind, cfg)
 
 

@@ -410,7 +410,10 @@ class DashboardScreen(Screen):
         self._on_action(action, self._request())
 
     def _on_model_pressed(self, *_):
-        if self._busy or self._on_switch_model is None:
+        if self._busy:
+            self.show_message("Wait for the current run to finish, then tap Model again.")
+            return
+        if self._on_switch_model is None:
             return
         self._on_switch_model()
 

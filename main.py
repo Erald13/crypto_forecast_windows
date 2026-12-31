@@ -449,6 +449,7 @@ class CryptoForecastApp(App):
         """Cycle HDBSCAN -> kNN-DTW -> UCR-DTW -> Matrix Profile. Takes effect on the next run."""
         try:
             if self._busy:
+                self.dashboard.show_message("Wait for the current run to finish, then tap Model again.")
                 return
             order = [self._hdbscan_output, *OTHER_MODELS]
             current = self.forecaster.model
