@@ -4,11 +4,14 @@ Rule-based Elliott wave count on a volatility zigzag. Uses only past data.
 With length = 0, a pivot is confirmed once price reverses from it by REVERSAL volatilities.
 With length = N, it is confirmed once N candles pass without a new high (or low). The latest
 pivots are then matched to an impulse (0-5), optionally followed by A-B-C.
+
+Earlier counts that reached wave 3 keep their labels, written in brackets, e.g. "(3)".
 """
 import numpy as np
 
 REVERSAL = 3.0          # higher = fewer, larger waves
 NAMES = ("0", "1", "2", "3", "4", "5", "A", "B", "C")
+MIN_PAST = 4            # pivots an earlier count needs to stay labelled (4 = waves 0 to 3)
 
 
 def _valid(prices):
@@ -41,16 +44,30 @@ def _count(prices):
     return 0
 
 
+def _labels(pivots, count, past):
+    """Current count as "0".."C", plus earlier counts in brackets that do not cross a newer one."""
+    first = len(pivots) - count             # first pivot of the newest count kept so far
+    labels = {pivots[first + j]: NAMES[j] for j in range(count)}
+    for start, n in reversed(past):
+        if start + n - 1 <= first:          # may share only its last pivot with a newer count
+            for j in range(n):
+                labels.setdefault(pivots[start + j], f"({NAMES[j]})")
+            first = start
+    return labels
+
+
 def analyse(log_close, vol, length=0):
     """
     Returns (code, pivots, labels).
     code    per candle: 0 = no count, else signed by impulse direction, size = stage
     pivots  candle numbers of confirmed pivots
-    labels  {candle number: "0".."5", "A".."C"} for the latest count
+    labels  {candle number: "0".."5", "A".."C"} for the latest count,
+            and "(0)".."(C)" for earlier ones
     """
     code = np.zeros(len(log_close))
     pivots, prices = [], []
     trend, high, low, value, count = 0, 0, 0, 0.0, 0
+    past = []                       # (first pivot index, pivots) of counts that have ended
     for i, price in enumerate(log_close):
         if price > log_close[high]:
             high = i
@@ -71,10 +88,13 @@ def analyse(log_close, vol, length=0):
         if pivot is not None:
             pivots.append(pivot)
             prices.append(log_close[pivot])
-            count = _count(prices)
+            previous, count = count, _count(prices)
+            # The earlier count ended if the new one does not start at the same pivot.
+            start = len(pivots) - 1 - previous          # where the earlier count began
+            if previous >= MIN_PAST and (not count or len(pivots) - count != start):
+                past.append((start, previous))
             value = 0.0
             if count and count < 9:
                 value = (1 if prices[-count + 1] > prices[-count] else -1) * count / 4
         code[i] = value
-    labels = dict(zip(pivots[-count:], NAMES)) if count else {}
-    return code, pivots, labels
+    return code, pivots, _labels(pivots, count, past)

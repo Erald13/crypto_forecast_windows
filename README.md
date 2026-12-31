@@ -61,8 +61,8 @@ compiled by `numba` at that point.
 | Save data / Load data | Saves candles as a new file, or loads one from the list |
 | Save forecast / Load forecast | Saves a forecast, or loads one and compares it with new prices |
 | Save model / Load model | Saves fitted patterns; a saved model can **Forecast** or **Retrain** |
-| Settings | Lengths, timeframe, wave length, SMA lengths and features |
-| Model | Switches between **Quantile** (default) and **Gaussian** |
+| Settings | Lengths, timeframe, HDBSCAN band method, wave length, SMA lengths and features |
+| Model | Cycles **HDBSCAN** (default), **kNN-DTW**, **UCR Suite**, **Matrix Profile** and **FAISS+DTW** |
 
 Every saved list has a **Delete** button, which asks for confirmation.
 Press Esc to go back; on the dashboard it closes the app.
@@ -125,6 +125,18 @@ marked on both the price chart and the panel.
 
 ## Model
 
+Your Model button has five choices. All of them look for past price behavior like the current one and set the 95% limits from what happened next. They differ in how they decide what counts as "like".
+
+| Model | What it is | Looks at | Use it when you want |
+|---|---|---|---|
+| **HDBSCAN** (default) | Groups past windows into repeated patterns, then matches the latest window to a group | Price and features | Your baseline, and to see whether a recurring pattern is present |
+| **kNN-DTW** | Picks the closest past windows using Dynamic Time Warping, which tolerates small timing shifts | Price and features | Similar cases even when no clear group exists |
+| **UCR Suite** | A fast way to run DTW search over the window ending on every candle, skipping poor matches early | Price only | A thorough search for similar price shapes |
+| **Matrix Profile** | Compares normalized shapes point by point, with no time shifting | Price only | A simple, direct shape match to compare against the DTW models |
+| **FAISS+DTW** | FAISS shortlists candidates, then DTW re-ranks them | Price and features | A mix of fast filtering and DTW with your features |
+
+### HDBSCAN
+
 Each input window is averaged into 8 segments per feature, reduced to 10 dimensions
 with PCA, and clustered with HDBSCAN (`min_cluster_size=3`, `min_samples=2`).
 One window is taken every tenth of the input length, so long histories and short inputs
@@ -143,6 +155,21 @@ general spread.
 
 - **Quantile:** uses percentiles of past outcomes.
 - **Gaussian:** uses the mean and standard deviation.
+
+### Other models
+
+- **kNN-DTW:** does not cluster. It compares the current window with past windows using
+  Dynamic Time Warping and takes percentiles of what followed the nearest ones. It uses
+  up to the bounds size (40) of separate neighbours. With fewer than the minimum (10),
+  it shows the general spread. The table above applies to Quantile and Gaussian only.
+
+- **UCR Suite:** searches the window ending on every past candle for the closest shapes by
+  DTW, using lower bounds and early abandoning to skip work. Close price only.
+- **Matrix Profile:** the same search with z-normalised Euclidean distance (the distance
+  profile of the latest window). Close price only.
+
+- **FAISS+DTW:** FAISS shortlists up to 1,000 past windows by Euclidean distance, then DTW
+  ranks the shortlist again. Uses the selected features.
 
 Both thresholds are set in **Settings**; the defaults have not been tuned on test data.
 

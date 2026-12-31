@@ -185,13 +185,18 @@ def evaluate(model, test_start, fitted=None):
     if fitted is None:
         fitted = model.fit(test_start)
     inside, guesses, actual = [], [], []
-    for t in range(test_start, len(model.close) - model.horizon, model.horizon):
-        progress.report("testing")
-        path = model.close[t + 1:t + model.horizon + 1]
-        lcl, ucl = model.limits(fitted, t)
-        inside.append(np.mean((path >= lcl) & (path <= ucl)))
-        guesses.append(model.up_probability(fitted, t) > 0.5)
-        actual.append(path[model.up_steps] > model.close[t])
+    tests = range(test_start, len(model.close) - model.horizon, model.horizon)
+    try:
+        for number, t in enumerate(tests, 1):
+            progress.step = f"{number}/{len(tests)}"
+            progress.report(f"testing {progress.step}")
+            path = model.close[t + 1:t + model.horizon + 1]
+            lcl, ucl = model.limits(fitted, t)
+            inside.append(np.mean((path >= lcl) & (path <= ucl)))
+            guesses.append(model.up_probability(fitted, t) > 0.5)
+            actual.append(path[model.up_steps] > model.close[t])
+    finally:
+        progress.step = ""                 # also after Stop or an error
     actual = np.array(actual)
     correct = 100 * np.mean(np.array(guesses) == actual, axis=0)
     share_up = 100 * actual.mean(axis=0)

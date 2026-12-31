@@ -1,5 +1,5 @@
 """
-Per-candle 95% limits for the next 50 candles (HDBSCAN patterns).
+Per-candle 95% limits for the next 50 candles (HDBSCAN, kNN-DTW, UCR Suite, Matrix Profile or FAISS+DTW).
 
 The timeframe (4h, 1h or 15m) is chosen in Settings. forecast() returns columns
 timestamp, lower (LCL), upper (UCL), with the summary values in .attrs. There is
@@ -17,9 +17,19 @@ from app.forecasting import elliott
 from app.forecasting.features import (FEATURES, RECOMMENDED, RSI_CROSSES, build_features,
                                      normalize_features, rsi_crosses, sma_cross, ta_rsi)
 from app.forecasting.cluster import HEAT_LEVELS, ClusterModel, evaluate
+from app.forecasting.faiss_dtw import FaissDtwModel
+from app.forecasting.knn_dtw import KnnDtwModel
+from app.forecasting.subsequence import MatrixProfileModel, UcrDtwModel
 
 MODEL = "quantile"              # default output head
-MODEL_NAMES = {"quantile": "Quantile", "gaussian": "Gaussian"}
+MODEL_NAMES = {"quantile": "Quantile", "gaussian": "Gaussian", "knn_dtw": "kNN-DTW",
+               "ucr_dtw": "UCR Suite", "matrix_profile": "Matrix Profile",
+               "faiss_dtw": "FAISS+DTW"}
+HDBSCAN_OUTPUTS = ("quantile", "gaussian")
+# Models other than HDBSCAN: key -> (class, entry its saved state must have)
+OTHER_MODELS = {"knn_dtw": (KnnDtwModel, "windows"), "ucr_dtw": (UcrDtwModel, "series"),
+                "matrix_profile": (MatrixProfileModel, "series"),
+                "faiss_dtw": (FaissDtwModel, "windows")}
 MIN_DAYS = 200                  # shortest usable history, in days of candles
 CHART_HISTORY_DAYS = 42         # how much history the chart shows
 LEGACY_TIMEFRAME = "4h"         # models saved before timeframes existed were 4h
@@ -36,6 +46,11 @@ def _with_defaults(cfg):
     return {"interval": DEFAULT_TIMEFRAME, **cfg, "features": normalize_features(cfg["features"])}
 
 
+def _new_model(df, kind, cfg):
+    """"quantile" and "gaussian" are HDBSCAN outputs; the other kinds are their own models."""
+    return OTHER_MODELS.get(kind, (ClusterModel, None))[0](df, kind, cfg)
+
+
 def _hours(minutes, bars):
     """Length of `bars` candles in hours."""
     return bars * minutes / 60
@@ -43,7 +58,7 @@ def _hours(minutes, bars):
 
 class Forecaster:
     def __init__(self, model=MODEL):
-        self.model = model           # "quantile" or "gaussian"
+        self.model = model           # a key of MODEL_NAMES
 
         self.trained = {}            # symbol -> checkpoint of the latest model
         self.cfg = {"seq": 100, "horizon": 50, "features": list(RECOMMENDED),
@@ -76,7 +91,7 @@ class Forecaster:
         cfg = _with_defaults(self.cfg)
         df = self._prepare(history, symbol, cfg)
         n = len(df)
-        model = ClusterModel(df, self.model, cfg)
+        model = _new_model(df, self.model, cfg)
         metrics = evaluate(model, int(n * 0.70))
         progress.stage = "final model"
         final = model.fit(n - 1)
@@ -85,7 +100,8 @@ class Forecaster:
 
     def forecast_saved(self, history, symbol, saved, retrain=False):
         """Forecast with a saved model, optionally training it further first."""
-        if "cfg" not in saved or "bounds" not in saved.get("state", {}):
+        needed = OTHER_MODELS.get(saved.get("output"), (None, "bounds"))[1]
+        if "cfg" not in saved or needed not in saved.get("state", {}):
             raise ValueError("This model is from an earlier version. Train and save it again.")
 
         origin = saved.get("symbol", symbol)
@@ -97,7 +113,7 @@ class Forecaster:
                "interval": saved["cfg"].get("interval", LEGACY_TIMEFRAME)}
         df = self._prepare(history, symbol, cfg)
         n = len(df)
-        model = ClusterModel(df, saved["output"], cfg)
+        model = _new_model(df, saved["output"], cfg)
         fitted = model.restore(saved["state"])
         metrics, until = saved["metrics"], pd.Timestamp(saved["trained_until"])
         notes = ["Test results are from an earlier version of this model."]
@@ -153,7 +169,7 @@ class Forecaster:
             _, pivots, labels = elliott.analyse(lc.to_numpy(), vol.to_numpy(),
                                                    model.cfg.get("wave", 0))
             waves = [(df.index[i], float(df["close"].iloc[i]), labels.get(i, "")) for i in pivots]
-            if not labels:
+            if all(label.startswith("(") for label in labels.values()):    # only past ones
                 warnings.append("No valid Elliott count now; showing the zigzag only.")
 
         marks = []                  # (time, price, +1 up / -1 down) for the chart
@@ -187,7 +203,7 @@ class Forecaster:
             "waves": waves,
             "crosses": marks,
             "sma": sma,
-            "model": f"HDBSCAN {MODEL_NAMES[kind]}",
+            "model": f"HDBSCAN {MODEL_NAMES[kind]}" if kind in HDBSCAN_OUTPUTS else MODEL_NAMES[kind],
             "timeframe": tf,
             "p_up": p_up, "horizon": model.horizon,
             "hours": _hours(minutes, model.horizon),

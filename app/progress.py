@@ -8,6 +8,7 @@ import threading
 
 prefix = ""          # ticker being worked on
 stage = ""           # which forest is being trained
+step = ""            # test number while testing, e.g. "12/210"
 _listener = None
 _stop = threading.Event()
 

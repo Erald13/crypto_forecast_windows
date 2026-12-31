@@ -221,6 +221,7 @@ class DashboardScreen(Screen):
                                      on_release=self._on_model_pressed,
                                      color=CARD_HI, height_dp=36, font_size=sp(13))
         self.model_btn.set_fill(CARD_HI, text_color=ACCENT)
+        self.model_btn.size_hint_x = 1.4            # room for "Model: Matrix Profile"
         self.action_buttons.append(self.model_btn)    # disabled while busy
         row.add_widget(self.model_btn)
 

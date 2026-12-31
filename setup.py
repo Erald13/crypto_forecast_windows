@@ -21,7 +21,7 @@ for dep in (sdl2, glew, angle):
 
 build_exe_options = {
     "packages": ["app", "kivy", "kivy_deps", "numpy", "pandas", "requests", "certifi",
-                 "sklearn", "scipy", "numba", "llvmlite", "fast_hdbscan", "talib"],
+                 "sklearn", "scipy", "numba", "llvmlite", "fast_hdbscan", "talib", "faiss"],
     "excludes": ["tkinter"],
     "include_files": include_files,
     "include_msvcr": True,

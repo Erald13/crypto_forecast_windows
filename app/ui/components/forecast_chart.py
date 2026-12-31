@@ -538,7 +538,10 @@ class ForecastChart(Widget):
             previous = price
             if not label or not view_lo <= i <= view_hi:
                 continue
-            text = CoreLabel(text=label, font_size=sp(13), bold=True)
+            past = label.startswith("(")        # an earlier count: smaller and fainter
+            Color(*tint(WAVE_COLOUR, 0.55 if past else 1.0))
+            text = CoreLabel(text=label.strip("()"), font_size=sp(11 if past else 13),
+                             bold=not past)
             text.refresh()
             width, height = text.texture.size
             x = min(max(px(i) - width / 2, self.x), self.right - width)

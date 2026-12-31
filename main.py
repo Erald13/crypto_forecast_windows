@@ -80,7 +80,7 @@ try:
         parse_symbols,
         set_cache_dir,
     )
-    from app.forecasting.forecaster import MODEL_NAMES, Forecaster
+    from app.forecasting.forecaster import HDBSCAN_OUTPUTS, MODEL_NAMES, OTHER_MODELS, Forecaster
     from app.forecasting.features import FEATURES
     from app.config import DEFAULT_TIMEFRAME, TIMEFRAMES
     from app.forecasting.model_store import list_models, load_model, save_model
@@ -243,6 +243,7 @@ class CryptoForecastApp(App):
         self.screen_manager = None
         self.root_container = None
         self.forecaster = None
+        self._hdbscan_output = "quantile"    # or "gaussian", chosen in Settings
         self._forecasts = {}
         self._histories = {}          # candles in memory, per symbol
         self._request = None          # validated: {"symbols": [...], "start": str|None, "end": str|None}
@@ -283,7 +284,11 @@ class CryptoForecastApp(App):
         if not self.screen_manager.has_screen("dashboard"):
             if self.forecaster is None:
                 self.forecaster = Forecaster(self._saved_model())
-                saved = self._load_prefs().get("settings")
+                prefs = self._load_prefs()
+                output = prefs.get("hdbscan_output") or prefs.get("model")
+                if output in ("quantile", "gaussian"):
+                    self._hdbscan_output = output
+                saved = prefs.get("settings")
                 if saved:
                     self.forecaster.cfg = saved
             symbols = self._saved_symbols()
@@ -296,7 +301,7 @@ class CryptoForecastApp(App):
                 on_action=self.run_action,
                 on_switch_model=self.switch_model,
                 on_stop=self.stop_job,
-                model_name=MODEL_NAMES[self.forecaster.model],
+                model_name=self._model_button_name(),
                 default_request={
                     "tickers": " ".join(symbols),
                     "start": default_start().strftime("%Y-%m"),
@@ -434,16 +439,23 @@ class CryptoForecastApp(App):
 
     def _saved_model(self):
         model = self._load_prefs().get("model")
-        return model if model in ("quantile", "gaussian") else Forecaster().model
+        return model if model in MODEL_NAMES else Forecaster().model
+
+    def _model_button_name(self):
+        kind = self.forecaster.model
+        return "HDBSCAN" if kind in HDBSCAN_OUTPUTS else MODEL_NAMES[kind]
 
     def switch_model(self):
-        """Toggle between quantile and Gaussian output. Takes effect on the next run."""
+        """Cycle HDBSCAN -> kNN-DTW -> UCR-DTW -> Matrix Profile. Takes effect on the next run."""
         try:
             if self._busy:
                 return
-            self.forecaster.model = "gaussian" if self.forecaster.model == "quantile" else "quantile"
+            order = [self._hdbscan_output, *OTHER_MODELS]
+            current = self.forecaster.model
+            index = 0 if current in HDBSCAN_OUTPUTS else order.index(current)
+            self.forecaster.model = order[(index + 1) % len(order)]
             self._save_pref("model", self.forecaster.model)
-            name = MODEL_NAMES[self.forecaster.model]
+            name = self._model_button_name()
             self.dashboard.set_model_name(name)
             self.dashboard.show_message(f"{name} selected. Tap Train to update forecasts.")
         except Exception:
@@ -664,9 +676,9 @@ class CryptoForecastApp(App):
         semi_box = field("Semi-slow SMA length, between fast and slow (for the cross feature)",
                          cfg.get("sma_semi", 21))
 
-        min_occ = field("Minimum occurrences to store a pattern, 3 or more",
+        min_occ = field("Minimum occurrences to store a pattern (other models: minimum neighbours), 3 or more",
                         cfg.get("min_occ", 10))
-        own = field("Occurrences for the pattern's own 95% bounds",
+        own = field("Occurrences for the pattern's own 95% bounds (other models: neighbours used)",
                     cfg.get("own_bounds", 40))
 
         panel.add_widget(_wrapped_label("Timeframe", font_size=sp(13)))
@@ -679,6 +691,17 @@ class CryptoForecastApp(App):
                                             state="down" if name == current_tf else "normal")
             tf_row.add_widget(tf_buttons[name])
         panel.add_widget(tf_row)
+
+        panel.add_widget(_wrapped_label("HDBSCAN band method (HDBSCAN only)",
+                                        font_size=sp(13)))
+        output_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
+        output_buttons = {}
+        for key in ("quantile", "gaussian"):
+            output_buttons[key] = ToggleButton(
+                text=MODEL_NAMES[key], group="hdbscan_output", allow_no_selection=False,
+                state="down" if key == self._hdbscan_output else "normal")
+            output_row.add_widget(output_buttons[key])
+        panel.add_widget(output_row)
 
         panel.add_widget(_wrapped_label("Inputs (* recommended). Highlighted = selected.",
                                         font_size=sp(13)))
@@ -726,6 +749,12 @@ class CryptoForecastApp(App):
                                    "min_occ": m, "own_bounds": b, "use_close": use_close,
                                    "sma_semi": semi_len}
             self._save_pref("settings", self.forecaster.cfg)
+            self._hdbscan_output = ("gaussian" if output_buttons["gaussian"].state == "down"
+                                    else "quantile")
+            self._save_pref("hdbscan_output", self._hdbscan_output)
+            if self.forecaster.model in HDBSCAN_OUTPUTS:
+                self.forecaster.model = self._hdbscan_output
+                self._save_pref("model", self.forecaster.model)
             self.dashboard.show_message("Settings saved. Tap Train to use them.")
             modal.dismiss()
 

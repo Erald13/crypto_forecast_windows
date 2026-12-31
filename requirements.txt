@@ -5,7 +5,8 @@ kivy_deps.angle
 numpy
 scikit-learn>=1.6
 fast_hdbscan==0.3.4
-pandas
+faiss-cpu==1.15.0
+pandas>=2.2.2
 TA-Lib>=0.6.5
 requests
 cx_Freeze>=8,<9
