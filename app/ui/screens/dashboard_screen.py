@@ -39,7 +39,8 @@ from app.ui.layout import (
 )
 
 REFRESH_LABEL = "Refresh"
-APPLY_LABEL = "Apply & Forecast"
+APPLY_LABEL = "Apply"
+FORECAST_LABEL = "Forecast"
 LOADING_LABEL = "Loading"
 STOP_LABEL = "Stop"
 STOPPING_LABEL = "Stopping..."
@@ -105,12 +106,13 @@ class SummaryCard(BoxLayout):
 class DashboardScreen(Screen):
     def __init__(self, assets, on_refresh, on_asset_selected, on_expand=None,
                  default_request=None, on_action=None, on_switch_model=None,
-                 model_name="Quantile", on_stop=None, **kwargs):
+                 model_name="Quantile", on_stop=None, on_apply=None, **kwargs):
         super().__init__(**kwargs)
         self.assets = list(assets)
         self.focus_symbol = self.assets[0]
         self._on_refresh = on_refresh
         self._on_stop = on_stop
+        self._on_apply = on_apply
         self._on_action = on_action
         self._on_switch_model = on_switch_model
         self._on_asset_selected = on_asset_selected
@@ -189,13 +191,18 @@ class DashboardScreen(Screen):
         dates.add_widget(self.end_input)
         self.panel.add_widget(dates)
 
+        button_row = BoxLayout(size_hint_y=None, height=dp(APPLY_HEIGHT_DP), spacing=dp(8))
         self.apply_btn = make_button(APPLY_LABEL, on_release=self._on_apply_pressed,
                                      color=BUTTON, height_dp=APPLY_HEIGHT_DP)
-        self.panel.add_widget(self.apply_btn)
+        self.forecast_btn = make_button(FORECAST_LABEL, on_release=self._on_forecast_pressed,
+                                        color=BUTTON, height_dp=APPLY_HEIGHT_DP)
+        button_row.add_widget(self.apply_btn)
+        button_row.add_widget(self.forecast_btn)
+        self.panel.add_widget(button_row)
         root.add_widget(self.panel)
 
         for field in self._fields:
-            field.bind(on_text_validate=self._on_apply_pressed)
+            field.bind(on_text_validate=self._on_forecast_pressed)
         self.start_input.bind(text=self._update_range_text)
         self.end_input.bind(text=self._update_range_text)
         self._update_range_text()
@@ -262,6 +269,7 @@ class DashboardScreen(Screen):
     def set_busy(self, busy):
         self._busy = bool(busy)
         self.apply_btn.disabled = self._busy
+        self.forecast_btn.disabled = self._busy
         self.refresh_btn.disabled = False       # it is the Stop button while busy
         for field in self._fields:
             field.disabled = self._busy
@@ -274,6 +282,7 @@ class DashboardScreen(Screen):
             self._input_error = None
             self.status_label.color = MUTED
             self.apply_btn.set_fill(BUTTON_BUSY, text_color=MUTED)
+            self.forecast_btn.set_fill(BUTTON_BUSY, text_color=MUTED)
             self.refresh_btn.text = STOP_LABEL
             self.refresh_btn.set_fill(DOWN, text_color=TEXT)
             self.status_label.text = "Downloading Binance data and finding patterns..."
@@ -286,7 +295,8 @@ class DashboardScreen(Screen):
                 self._dots_event = None
             self.refresh_btn.text = REFRESH_LABEL
             self.apply_btn.text = APPLY_LABEL
-            for button in (self.refresh_btn, self.apply_btn):
+            self.forecast_btn.text = FORECAST_LABEL
+            for button in (self.refresh_btn, self.apply_btn, self.forecast_btn):
                 button.set_fill(BUTTON, text_color=TEXT)
             self._update_status()
         self._update_summary()
@@ -377,7 +387,7 @@ class DashboardScreen(Screen):
 
     def _tick_dots(self, _dt):
         self._dots = (self._dots + 1) % 4
-        self.apply_btn.text = LOADING_LABEL + "." * self._dots
+        self.forecast_btn.text = LOADING_LABEL + "." * self._dots
 
     def _request(self):
         return {
@@ -396,9 +406,15 @@ class DashboardScreen(Screen):
         self._on_refresh(self._request())
 
     def _on_apply_pressed(self, *_):
-        if self._busy:
+        if self._busy or self._on_apply is None:
             return
         # Close first: if the text is invalid, show_input_error() reopens the panel.
+        self._set_panel(False)
+        self._on_apply(self._request())
+
+    def _on_forecast_pressed(self, *_):
+        if self._busy:
+            return
         self._set_panel(False)
         self._on_refresh(self._request())
 
