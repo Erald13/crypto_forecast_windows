@@ -127,7 +127,7 @@ marked on both the price chart and the panel.
 
 ## Model
 
-Your Model button has five choices. All of them look for past price behavior like the current one and set the 95% limits from what happened next. They differ in how they decide what counts as "like".
+Your Model button cycles through the models below. The first five are described above, and the correlation models are described in the next section. All of them look for past price behavior like the current one and set the 95% limits from what happened next. They differ in how they decide what counts as "like".
 
 | Model | What it is | Looks at | Use it when you want |
 |---|---|---|---|
@@ -248,6 +248,28 @@ are in `%APPDATA%\cryptoforecast`.
 - Long targets give few test windows, so their results are less reliable.
 - Forecasts saved before the RSI panel was added show no panel.
 - News or unfamiliar market conditions can push the price far outside the limits.
+
+## Correlation models
+
+Three models measure similarity with Pearson correlation instead of Euclidean distance or DTW.
+Each window is averaged into 48 steps, and each channel is standardised within the window, so
+level and size are ignored. A small flat move and a large move with the same shape count as the
+same pattern.
+
+Correlation r is turned into the distance sqrt(2 × (1 − r)). This ranks windows the same way as
+the correlation itself.
+
+- **HDBSCAN Corr** groups the windows with HDBSCAN, using that distance. Each pattern is stored
+  as its medoid (the real window closest on average to the others) and a correlation radius.
+  The band logic is the same as in HDBSCAN.
+- **kNN-Corr** compares the current window with every stored window and uses the nearest
+  separate windows, as kNN-DTW does.
+- **FAISS+Corr** takes the 1,000 windows closest by Euclidean distance (as FAISS+DTW does), then
+  re-ranks them by correlation instead of DTW.
+
+The settings (input and target lengths, minimum occurrences, neighbour counts) and the limits and
+testing are the same as for the DTW models. The correlation models have not been tuned on test
+data, so compare them with the DTW versions before choosing one.
 
 ## Possible use: mean reversion (idea, not tested)
 
