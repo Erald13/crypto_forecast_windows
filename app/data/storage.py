@@ -57,6 +57,18 @@ def load_forecast(folder, name):
     return out
 
 
+def describe_forecast(folder, name):
+    """'Model: kNN-DTW · 15m candles' for a saved forecast, for the list."""
+    try:
+        attrs = load_forecast(folder, name).attrs
+    except Exception:                       # damaged file: it can still be deleted
+        return "Model: unknown (file could not be read)"
+    text = f"Model: {attrs.get('model', 'unknown')}"
+    if attrs.get("timeframe"):
+        text += f" · {attrs['timeframe']} candles"
+    return text
+
+
 def compare(forecast, history):
     """Add the closes that arrived after a saved forecast. The limits do not change."""
     times = pd.DatetimeIndex(forecast["timestamp"])

@@ -817,7 +817,10 @@ class CryptoForecastApp(App):
                 self._report_error(f"delete:{name}", "Could not delete file")
 
         for name in names:
-            rows.add_widget(_wrapped_label(name, font_size=sp(12)))
+            text = name
+            if action == "load_forecast":
+                text += "\n" + storage.describe_forecast(folder, name)
+            rows.add_widget(_wrapped_label(text, font_size=sp(12)))
             buttons = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(8))
             for text, chosen in choices:
                 buttons.add_widget(Button(
