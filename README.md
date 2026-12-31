@@ -48,7 +48,9 @@ GitHub Actions also builds on every push to `main`. Download the
 ## Using the app
 
 1. Tap **+** to enter up to 5 tickers (e.g. `BTCUSDT ETHUSDT`) and a date range.
-2. Tap **Apply & Forecast** or **Refresh**. This downloads data and fits the model.
+2. Tap **Apply** to check and save the tickers and dates. Nothing is downloaded yet.
+   Then tap **Forecast** (or **Refresh**) to download the data and fit the model.
+   **Fetch data** downloads the data only, and **Train** then uses it without downloading again.
    Nothing is downloaded or trained until you ask.
 3. Click a coin card for details, or **Expand** for the full chart.
 
@@ -57,12 +59,13 @@ compiled by `numba` at that point.
 
 | Button | What it does |
 |---|---|
+| Fetch data | Downloads data for the typed tickers and dates, without fitting a model |
 | Train | Tests and fits the model on the data in memory |
 | Save data / Load data | Saves candles as a new file, or loads one from the list |
 | Save forecast / Load forecast | Saves a forecast, or loads one and compares it with new prices |
 | Save model / Load model | Saves fitted patterns; a saved model can **Forecast** or **Retrain** |
 | Settings | Lengths, timeframe, HDBSCAN band method, wave length, SMA lengths and features |
-| Model | Cycles **HDBSCAN** (default), **kNN-DTW**, **UCR Suite**, **Matrix Profile** and **FAISS+DTW** |
+| Model | Cycles HDBSCAN (default), HDBSCAN DTW, HDBSCAN Corr, kNN-DTW, UCR Suite, Matrix Profile, FAISS+DTW, kNN-Corr and FAISS+Corr |
 
 Every saved list has a **Delete** button, which asks for confirmation.
 Press Esc to go back; on the dashboard it closes the app.
@@ -82,6 +85,7 @@ Press Esc to go back; on the dashboard it closes the app.
 | Occurrences for the pattern's own 95% bounds (also UCR Suite and Matrix Profile neighbours) | at least the minimum above | 40 |
 | kNN-DTW neighbours | at least the minimum above | 40 |
 | FAISS+DTW neighbours | at least the minimum above | 40 |
+| Minimum correlation (kNN-Corr and FAISS+Corr only) | 0.5 to 0.99 | 0.8 |
 
 The default history is 12 months. At least 200 days of usable candles are needed
 (19,200 at 15m, 4,800 at 1h, 1,200 at 4h).
@@ -93,7 +97,8 @@ Close price is always an input.
 - **Recommended (on by default):** RSI 14, relative volume, high-low range, taker buy ratio
 - **Others:** volatility change, gap from EMA 50, MACD histogram, rate of change 9,
   Bollinger position, candle body, relative trade count, Elliott wave count, SMA crosses
-  (fast/slow and fast/semi-slow), SMA values, RSI SMA crosses
+  (fast/slow and fast/semi-slow), SMA values, RSI SMA crosses, zigzag distance from last pivot,
+  zigzag last leg direction
 
 The recommendations are starting points and have not been tested against each other.
 
@@ -125,9 +130,14 @@ When **RSI 14** or any RSI SMA cross is selected, a panel under the price chart 
 RSI 14 (purple), its SMA 14 (orange) and lines at 30, 50 and 80. Selected crosses are
 marked on both the price chart and the panel.
 
+**Zigzag features** use the same pivots as the Elliott count, without the labels.
+**Zigzag: distance from last pivot** is how far the close is from the most recent confirmed
+pivot, in volatility units. **Zigzag: last leg direction** is +1 if the latest completed leg
+went up and -1 if it went down. Each value uses only pivots confirmed by that candle.
+
 ## Model
 
-Your Model button cycles through the models below. The first five are described above, and the correlation models are described in the next section. All of them look for past price behavior like the current one and set the 95% limits from what happened next. They differ in how they decide what counts as "like".
+Your Model button cycles through the models below. The first five are described above, and the DTW and correlation models are described in the next section. All of them look for past price behavior like the current one and set the 95% limits from what happened next. They differ in how they decide what counts as "like".
 
 | Model | What it is | Looks at | Use it when you want |
 |---|---|---|---|
@@ -248,28 +258,36 @@ are in `%APPDATA%\cryptoforecast`.
 - Long targets give few test windows, so their results are less reliable.
 - Forecasts saved before the RSI panel was added show no panel.
 - News or unfamiliar market conditions can push the price far outside the limits.
+- FAISS+Corr only checks correlation on the 1,000 windows that are closest by Euclidean distance.
+- The zigzag features repeat the Elliott pivot rule. If one changes, the other must change too.
 
-## Correlation models
+## DTW and correlation models
 
-Three models measure similarity with Pearson correlation instead of Euclidean distance or DTW.
-Each window is averaged into 48 steps, and each channel is standardised within the window, so
-level and size are ignored. A small flat move and a large move with the same shape count as the
-same pattern.
+These models use DTW or Pearson correlation instead of Euclidean distance. Each window is
+averaged into 48 steps. DTW compares the raw values. Correlation standardises each channel
+within the window, so level and size are ignored, and a small flat move and a large move with the
+same shape count as the same pattern. Correlation r is turned into the distance sqrt(2 × (1 − r)),
+which ranks windows the same way as the correlation itself.
 
-Correlation r is turned into the distance sqrt(2 × (1 − r)). This ranks windows the same way as
-the correlation itself.
-
-- **HDBSCAN Corr** groups the windows with HDBSCAN, using that distance. Each pattern is stored
-  as its medoid (the real window closest on average to the others) and a correlation radius.
-  The band logic is the same as in HDBSCAN.
-- **kNN-Corr** compares the current window with every stored window and uses the nearest
-  separate windows, as kNN-DTW does.
+- **HDBSCAN DTW** groups the windows with HDBSCAN on DTW distance. Each pattern is stored as its
+  medoid (the real window closest on average to the others) and a DTW radius. A new window
+  matches the nearest medoid whose radius covers it. The band logic is the same as HDBSCAN.
+- **HDBSCAN Corr** groups the windows with HDBSCAN on correlation distance. Each cluster's centre
+  is the average of its members' standardised windows, standardised again. A new window matches
+  the cluster whose centre correlates best with it, if it lies within that cluster's radius (the
+  largest correlation distance from a member to the centre). It does not use `min_corr`.
+- **kNN-Corr** compares the current window with every stored window and uses all separate windows
+  whose correlation is at least `min_corr`. The number of neighbours is not fixed. If fewer than
+  the minimum occurrences (`min_occ`) remain, the general spread is used.
 - **FAISS+Corr** takes the 1,000 windows closest by Euclidean distance (as FAISS+DTW does), then
-  re-ranks them by correlation instead of DTW.
+  keeps those with correlation of at least `min_corr`, with the same spacing rule.
 
-The settings (input and target lengths, minimum occurrences, neighbour counts) and the limits and
-testing are the same as for the DTW models. The correlation models have not been tuned on test
-data, so compare them with the DTW versions before choosing one.
+**Minimum correlation** (`min_corr`) is set in Settings, from 0.5 to 0.99, default 0.8. It is used
+only by kNN-Corr and FAISS+Corr. The DTW models use the neighbour counts (`knn_k`, `faiss_k`) as
+before.
+
+None of these models has been tuned on test data, so compare them with the others before
+choosing one.
 
 ## Possible use: mean reversion (idea, not tested)
 

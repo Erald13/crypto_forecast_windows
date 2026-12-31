@@ -118,6 +118,7 @@ class Forecaster:
         # A saved model always uses the timeframe it was trained on.
         cfg = {**saved["cfg"], "features": normalize_features(saved["cfg"]["features"]),
                "interval": saved["cfg"].get("interval", LEGACY_TIMEFRAME)}
+        cfg["min_corr"] = self.cfg.get("min_corr", 0.8)     # the current Settings value applies
         df = self._prepare(history, symbol, cfg)
         n = len(df)
         model = _new_model(df, saved["output"], cfg)

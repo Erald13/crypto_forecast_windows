@@ -1,17 +1,20 @@
 """
-HDBSCAN clustering of input windows using correlation as the similarity measure.
+HDBSCAN clustering of input windows using correlation.
 
-Each window (close path + features) is averaged into POINTS steps, every channel is
-standardised within the window, and the window is flattened. Two windows are compared by
-Pearson correlation r. HDBSCAN gets the distance sqrt(2 * (1 - r)), which is the Euclidean
-distance between standardised windows and ranks pairs exactly like correlation.
+Each window (close path + features) is averaged into POINTS steps and each channel is
+standardised within the window. HDBSCAN groups the windows by the distance sqrt(2 * (1 - r)),
+where r is the Pearson correlation between two flattened windows.
 
-Because each window is standardised, level and size are ignored: a small flat move and a
-large move with the same shape count as the same pattern.
+Each cluster is represented by its centre: the average of its member windows, standardised
+again per channel. A recent window is compared by correlation with every centre, and the best
+centre wins if the window lies within that cluster's radius. The radius is the largest
+correlation distance from a member to the centre.
 
-Each stored pattern is represented by its medoid and a correlation-distance radius.
-Data preparation, targets, the band, direction logic, testing and limits are inherited
-from ClusterModel. cluster.py is not edited.
+The stored field is still called "medoids" in the saved state, so models saved with the earlier
+medoid version still load. Their stored windows are then used as centres.
+
+Data preparation, targets, the band, direction logic, testing and limits are inherited from
+ClusterModel. cluster.py is not edited.
 """
 import numpy as np
 from sklearn.cluster import HDBSCAN
@@ -55,7 +58,7 @@ def correlation_distances(query, candidates):
 
 
 class CorrPatterns(Patterns):
-    """The fitted model: correlation pattern medoids, plus the general spread."""
+    """The fitted model: cluster centres (stored as 'medoids'), plus the general spread."""
     KEYS = ("base", "middle", "medoids", "radius", "count", "center", "p_up", "bounds")
 
 
@@ -95,7 +98,7 @@ class CorrClusterModel(ClusterModel):
         progress.check()
 
         gap = max(self.seq, self.horizon)          # neighbouring windows are the same event
-        medoids, radius, count, center, p_up, bounds = [], [], [], [], [], []
+        centres, radius, count, center, p_up, bounds = [], [], [], [], [], []
         for label in range(labels.max() + 1):
             keep = []
             for i in np.flatnonzero(labels == label):
@@ -103,10 +106,11 @@ class CorrClusterModel(ClusterModel):
                     keep.append(i)
             if len(keep) < self.min_occurrences:   # happened too few times: noise
                 continue
-            within = dist[np.ix_(keep, keep)]
-            medoid = keep[int(np.argmin(within.sum(axis=1)))]
-            medoids.append(windows[medoid])
-            radius.append(dist[medoid, keep].max() + 1e-6)
+            members = windows[keep]
+            centre = _standardise_columns(members.mean(axis=0))   # average shape, standardised again
+            member_distances = correlation_distances(centre.reshape(-1), members.reshape(len(keep), -1))
+            centres.append(centre)
+            radius.append(member_distances.max() + 1e-6)
             count.append(len(keep))
             member_outcomes = outcomes[keep]
             center.append(member_outcomes.mean(axis=0) if self.output == "gaussian"
@@ -115,7 +119,7 @@ class CorrClusterModel(ClusterModel):
             bounds.append(self._spread(member_outcomes))   # used only from OWN_BOUNDS up
 
         middle = outcomes.mean(axis=0) if self.output == "gaussian" else np.median(outcomes, axis=0)
-        return CorrPatterns(base=self._spread(outcomes), middle=middle, medoids=medoids,
+        return CorrPatterns(base=self._spread(outcomes), middle=middle, medoids=centres,
                             radius=radius, count=count, center=center, p_up=p_up, bounds=bounds)
 
     def restore(self, state):
@@ -126,14 +130,14 @@ class CorrClusterModel(ClusterModel):
         return fitted
 
     def _match(self, model, t):
-        """(index, closeness 0.5-1) of the nearest medoid whose radius covers this window, or None."""
+        """(index, closeness 0.5-1) of the cluster whose centre correlates best with this window, or None."""
         if not len(model.count):
             return None
         if self._last is not None and self._last[0] is model and self._last[1] == t:
             return self._last[2]
         progress.check()
-        flat_medoids = model.medoids.reshape(len(model.medoids), -1)
-        distances = correlation_distances(self._window(t).reshape(-1), flat_medoids)
+        flat_centres = model.medoids.reshape(len(model.medoids), -1)
+        distances = correlation_distances(self._window(t).reshape(-1), flat_centres)
         ratio = distances / model.radius
         best = int(np.argmin(ratio))
         found = (best, 1 - ratio[best] / 2) if ratio[best] <= 1 else None

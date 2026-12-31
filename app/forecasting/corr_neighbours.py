@@ -7,14 +7,20 @@ Neighbour models using Pearson correlation instead of DTW.
 
 Each window is standardised per channel and then flattened, so level and size are ignored.
 Correlation r gives the distance sqrt(2 * (1 - r)), which ranks neighbours the same way
-as the correlation itself. Saved models, settings (knn_k, faiss_k), minimum neighbours,
-gap between neighbours, limits and testing are the same as the DTW versions.
+as the correlation itself. The number of neighbours is not fixed: every separate window with correlation of at least
+min_corr (set in Settings) is used, as long as there are at least min_occ of them.
+Saved models, the gap between neighbours, limits and testing are the same as the DTW versions.
 """
+import math
+
 import numpy as np
 
 from app import progress
 from app.forecasting.faiss_dtw import SHORTLIST, FaissDtwModel
 from app.forecasting.knn_dtw import KnnDtwModel
+
+
+MIN_CORR = 0.8          # neighbours below this correlation are ignored (Settings key: min_corr)
 
 
 def profile(windows):
@@ -57,7 +63,16 @@ class CorrMixin:
         return np.arange(len(model.windows))
 
     def _pick(self, model, order, distances):
-        """Nearest separate windows, as in kNN-DTW: at least `gap` candles apart."""
+        """
+        Nearest separate windows, as in kNN-DTW: at least `gap` candles apart.
+        Only windows with correlation >= min_corr are kept. r = 1 - d^2 / 2, so the
+        distance limit is sqrt(2 * (1 - min_corr)).
+        """
+        limit = math.sqrt(2.0 * (1.0 - self.cfg.get("min_corr", MIN_CORR)))
+        usable = distances <= limit
+        order, distances = order[usable], distances[usable]
+        if len(order) < self.minimum:
+            return None
         gap = max(self.seq, self.horizon)
         chosen = []
         taken = np.empty(0, dtype=int)
@@ -65,8 +80,6 @@ class CorrMixin:
             if np.all(np.abs(taken - model.positions[i]) >= gap):
                 chosen.append(i)
                 taken = np.append(taken, model.positions[i])
-                if len(chosen) == self.k:
-                    break
         return np.array(chosen) if len(chosen) >= self.minimum else None
 
     def _match(self, model, t):

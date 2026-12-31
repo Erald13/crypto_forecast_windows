@@ -4,6 +4,7 @@ import pandas as pd
 import talib
 
 from app.forecasting import elliott
+from app.forecasting.zigzag import zigzag_state
 
 # key: (label, recommended). Close price is always an input, because it is the target.
 FEATURES = {
@@ -14,6 +15,8 @@ FEATURES = {
     "bollinger": ("Bollinger position", False), "body": ("Candle body", False),
     "trades": ("Relative trade count", False),
     "elliott": ("Elliott wave count", False),
+    "zigzag_pos": ("Zigzag: distance from last pivot", False),
+    "zigzag_leg": ("Zigzag: last leg direction", False),
     "sma_cross_up": ("SMA cross up, fast/slow", False),
     "sma_cross_down": ("SMA cross down, fast/slow", False),
     "sma_fast": ("SMA fast value", False), "sma_slow": ("SMA slow value", False),
@@ -144,6 +147,18 @@ def build_features(df, names, wave=0, sma=(9, 50), semi=21):
     }
     for key, (level, direction, _, _) in RSI_CROSSES.items():
         make[key] = lambda lv=level, d=direction: rsi_cross_side(close, lv, d)
+
+    zz = {}                 # zigzag pivots, worked out once and shared by both zigzag features
+
+    def zigzag():
+        if not zz:
+            zz["state"] = zigzag_state(lc.to_numpy(), vol.to_numpy(), wave)
+        return zz["state"]
+
+    make["zigzag_pos"] = lambda: pd.Series((lc.to_numpy() - zigzag()[0]) / (vol.to_numpy() * 5),
+                                           index=df.index).fillna(0)
+    make["zigzag_leg"] = lambda: pd.Series(np.sign(zigzag()[0] - zigzag()[1]),
+                                           index=df.index).fillna(0)
 
     out = pd.DataFrame({"close": close})
     for name in names:

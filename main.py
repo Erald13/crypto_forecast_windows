@@ -707,6 +707,11 @@ class CryptoForecastApp(App):
                         cfg.get("knn_k", cfg.get("own_bounds", 40)))
         faiss_box = field("FAISS+DTW: separate neighbours used, not below the minimum",
                           cfg.get("faiss_k", cfg.get("own_bounds", 40)))
+        panel.add_widget(_wrapped_label("Correlation models (kNN-Corr, FAISS+Corr): minimum correlation of neighbours, 0.5 to 0.99",
+                                        font_size=sp(13)))
+        corr_box = TextInput(text=str(cfg.get("min_corr", 0.8)), multiline=False,
+                             input_filter="float", size_hint_y=None, height=dp(36))
+        panel.add_widget(corr_box)
 
         panel.add_widget(_wrapped_label("Timeframe", font_size=sp(13)))
         tf_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(6))
@@ -769,6 +774,13 @@ class CryptoForecastApp(App):
             if min(knn_k, faiss_k) < m:
                 note.text = "kNN-DTW and FAISS+DTW neighbours must not be below the minimum."
                 return
+            try:
+                min_corr = float(corr_box.text or 0)
+            except ValueError:
+                min_corr = 0.0
+            if not 0.5 <= min_corr <= 0.99:
+                note.text = "Minimum correlation must be between 0.5 and 0.99."
+                return
             chosen = [k for k, t in toggles.items() if t.state == "down"]
             use_close = close_toggle.state == "down"
             if not use_close and not chosen:
@@ -779,7 +791,8 @@ class CryptoForecastApp(App):
                                    "wave": w, "sma_fast": f, "sma_slow": s,
                                    "min_occ": m, "own_bounds": b, "use_close": use_close,
                                    "sma_semi": semi_len,
-                                   "knn_k": knn_k, "faiss_k": faiss_k}
+                                   "knn_k": knn_k, "faiss_k": faiss_k,
+                                   "min_corr": min_corr}
             self._save_pref("settings", self.forecaster.cfg)
             self._hdbscan_output = ("gaussian" if output_buttons["gaussian"].state == "down"
                                     else "quantile")
