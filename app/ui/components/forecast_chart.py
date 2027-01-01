@@ -33,6 +33,7 @@ from app.ui.layout import (
     BAND,
     CARD,
     CHIP,
+    DOWN,
     MUTED,
     UP,
     apply_background,
@@ -62,6 +63,7 @@ def heat_bands(forecast):
 
 
 WAVE_COLOUR = (1.0, 0.86, 0.20, 1)
+SIGNAL_COLOUR = (1.0, 1.0, 1.0, 0.85)    # dashed line at the most likely move
 RSI_COLOUR = (0.72, 0.55, 1.00, 1)
 RSI_SMA_COLOUR = (1.00, 0.78, 0.38, 1)
 RSI_SHARE = 0.28              # part of the chart height used by the RSI panel
@@ -102,6 +104,7 @@ LEGEND_MARKUP = (
     f"[color={_hex(UP)}]95% limits[/color]   "
     f"[color=ff8c26]Warmer: nearer the middle[/color]   "
     f"[color=cca6ff]Dashed: median[/color]   "
+    f"[color=ffffff]Dashed line: likeliest move[/color]   "
     f"[color=8fbfff]Shaded: input window[/color]   "
     f"[color={_hex(WAVE_COLOUR)}]Waves[/color]   "
     f"[color={_hex(SMA_COLOURS[0])}]Fast SMA[/color]   "
@@ -140,6 +143,7 @@ class ForecastChart(Widget):
         self._smas = []                      # fast and slow SMA values
         self._sma_name = ""
         self._input_bars = 0                 # history candles the forecast was built from
+        self._signal = None                  # {index, prob, direction, hours} or None
         self._view = None                    # (lo, hi) in bar units; None = full view
         self._focus_bars = None              # history bars shown by the default view
         self._touches = {}                   # uid -> (x, y) for drag and pinch
@@ -150,7 +154,8 @@ class ForecastChart(Widget):
     # -- data ----------------------------------------------------------------
 
     def set_series(self, history, lower, upper, focus_bars=None, actual=(), heat=(), median=(),
-                   waves=(), crosses=(), smas=(), sma_name="", input_bars=0, rsi_marks=(), rsi=()):
+                   waves=(), crosses=(), smas=(), sma_name="", input_bars=0, rsi_marks=(), rsi=(),
+                   signal=None):
         """
         Load the series. With focus_bars set, the default view shows only that
         many bars of history plus the whole forecast; the rest is reachable by
@@ -166,6 +171,7 @@ class ForecastChart(Widget):
         self._crosses = list(crosses)
         self._rsi_marks = list(rsi_marks)
         self._rsi = list(rsi)
+        self._signal = signal
         self._smas = list(smas)
         self._sma_name = sma_name
         self._input_bars = input_bars
@@ -182,6 +188,7 @@ class ForecastChart(Widget):
         self._crosses = []
         self._rsi_marks = []
         self._rsi = []
+        self._signal = None
         self._smas = []
         self._input_bars = 0
         self._focus_bars = None
@@ -436,12 +443,48 @@ class ForecastChart(Widget):
                     Color(*colour)
                     Line(points=_flatten(points), width=dp(1.2))
 
+            self._draw_signal(view_lo, view_hi, px, n_hist, bottom, top)
             self._draw_waves(view_lo, view_hi, px, py)
             self._draw_crosses(view_lo, view_hi, px, py)
             self._draw_rsi(view_lo, view_hi, px, py)
             if self._rsi:
                 self._draw_rsi_panel(view_lo, view_hi, px, rsi_bottom, rsi_top,
                                      first_h, last_h, n_hist)
+
+    def _draw_signal(self, view_lo, view_hi, px, n_hist, bottom, top):
+        """Dashed vertical line at the candle where up or down is most likely, with its label beside it."""
+        if not self._signal:
+            return
+        i = n_hist + self._signal["index"]          # forecast candles follow the history
+        if not view_lo <= i <= view_hi:
+            return
+        x = px(i)
+
+        # Dashes drawn as short separate segments, the same way the median line is drawn.
+        Color(*SIGNAL_COLOUR)
+        dash, gap = dp(5), dp(4)
+        y = bottom
+        while y < top:
+            Line(points=[x, y, x, min(y + dash, top)], width=dp(1.2))
+            y += dash + gap
+
+        # Label beside the line: to its right, or to its left when the right side is full.
+        direction = self._signal["direction"]
+        hours = self._signal["hours"]
+        hours_text = f"{hours:g}"                   # 5 -> "5", 12.5 -> "12.5"
+        text = CoreLabel(
+            text=f"Probability ({direction}): {self._signal['prob']:.0f}% at next {hours_text} hours",
+            font_size=sp(11), bold=True)
+        text.refresh()
+        width, height = text.texture.size
+        gap_x = dp(6)
+        tx = x + gap_x
+        if tx + width > self.right:
+            tx = x - gap_x - width
+        tx = min(max(tx, self.x), self.right - width)
+        ty = min(max(top - height - dp(2), self._plot_bottom), self.top - height)
+        Color(*(UP if direction == "up" else DOWN))     # tints the white label text
+        Rectangle(texture=text.texture, size=(width, height), pos=(tx, ty))
 
     def _draw_crosses(self, view_lo, view_hi, px, py):
         """A dot and label where SMA 9 crossed SMA 50."""
@@ -629,6 +672,7 @@ class ChartPanel(BoxLayout):
             sma_name="{}/{}".format(*(forecast.attrs.get("sma") or ("", ""))[:2]),
             rsi_marks=wave_points(forecast, len(recent), "rsi_marks"),
             rsi=rsi_series(forecast, len(recent)),
+            signal=forecast.attrs.get("signal"),
         )
         self._fit_chart()                    # taller when the RSI panel is shown
         self.axis_low.text = f"LCL at {forecast.attrs.get('hours', 200)}h {fmt_price(forecast.attrs['lcl'])}"

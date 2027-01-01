@@ -14,13 +14,14 @@ candles and 50 target candles (12.5 hours). Built with Kivy, scikit-learn,
 ## Screenshot
 
 <p align="center">
-  <img src="screenshot.png" alt="Expanded DYDX chart with SMA lines, cross labels and 95% limits" width="800">
+  <img src="screenshot.png" alt="LTC forecast with 95% limits, the likeliest-move line and its probability label" width="800">
 </p>
 
-A saved DYDX forecast loaded later. Blue is the price before the forecast and white is
+A saved LTC forecast. Blue is the price before the forecast and white is
 what happened afterwards. Pink and cyan are the fast and slow SMAs, with their crosses
 labelled. Green lines are the 95% limits and the dashed line is the median.
-**Now** shows the latest price, not the price when the forecast was made.
+The white dashed vertical line marks the candle where up or down is most likely, and its label
+gives that probability. **Now** shows the latest price, not the price when the forecast was made.
 
 ## Requirements
 
@@ -69,6 +70,20 @@ compiled by `numba` at that point.
 
 Every saved list has a **Delete** button, which asks for confirmation.
 Press Esc to go back; on the dashboard it closes the app.
+
+### Likeliest-move line
+
+The forecast chart draws a white dashed vertical line at the target candle where the
+model gives the highest probability of a move, either up or down. The label beside it
+reads, for example, `Probability (up): 70% at next 10 hours`. The label is green for up
+and red for down.
+
+The probability for each candle comes from the model's own quantile curve: the chance that the
+price ends above the last close at that candle. For down, it is 100% minus that chance. The line
+goes to the candle where whichever direction is more likely is strongest.
+
+Forecasts saved before this feature was added have no likeliest-move data, so they show no line.
+Refresh or retrain to get it.
 
 ## Settings
 
@@ -258,8 +273,9 @@ are in `%APPDATA%\cryptoforecast`.
 - Long targets give few test windows, so their results are less reliable.
 - Forecasts saved before the RSI panel was added show no panel.
 - News or unfamiliar market conditions can push the price far outside the limits.
-- FAISS+Corr only checks correlation on the 1,000 windows that are closest by Euclidean distance.
+- FAISS+Corr ranks windows by correlation over the whole history, then keeps the top 1,000 before applying `min_corr`. It is exact search, so it is slower on long histories than kNN-Corr's shortlist would be on a very large index.
 - The zigzag features repeat the Elliott pivot rule. If one changes, the other must change too.
+- The likeliest-move line picks the strongest candle out of 50, so its probability is optimistic. A high number can be noise. The per-candle probabilities are not yet checked in testing; only the three candles used by the direction test are.
 
 ## DTW and correlation models
 
@@ -279,8 +295,10 @@ which ranks windows the same way as the correlation itself.
 - **kNN-Corr** compares the current window with every stored window and uses all separate windows
   whose correlation is at least `min_corr`. The number of neighbours is not fixed. If fewer than
   the minimum occurrences (`min_occ`) remain, the general spread is used.
-- **FAISS+Corr** takes the 1,000 windows closest by Euclidean distance (as FAISS+DTW does), then
-  keeps those with correlation of at least `min_corr`, with the same spacing rule.
+- **FAISS+Corr** retrieves by correlation directly. Each stored window is standardised into a
+  profile and indexed with an exact inner-product index, which for standardised profiles ranks
+  windows by correlation. The top 1,000 are kept, then filtered by `min_corr` with the same spacing
+  rule as the other models.
 
 **Minimum correlation** (`min_corr`) is set in Settings, from 0.5 to 0.99, default 0.8. It is used
 only by kNN-Corr and FAISS+Corr. The DTW models use the neighbour counts (`knn_k`, `faiss_k`) as

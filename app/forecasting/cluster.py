@@ -171,6 +171,11 @@ class ClusterModel:
         pred = self._predict(model, t)
         return np.array([1 - np.interp(0.0, pred[:, s], LEVELS) for s in self.up_steps])
 
+    def up_curve(self, model, t):
+        """Probability of ending above the last close, at every target candle. Shape (horizon,)."""
+        pred = self._predict(model, t)
+        return np.array([1 - np.interp(0.0, pred[:, s], LEVELS) for s in range(pred.shape[1])])
+
     def limits(self, model, t, coverage=COVERAGE):
         """(LCL, UCL) price arrays for each target candle after t."""
         pred = self._predict(model, t)

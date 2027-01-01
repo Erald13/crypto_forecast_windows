@@ -63,6 +63,25 @@ def _hours(minutes, bars):
     return bars * minutes / 60
 
 
+def _strongest_signal(model, fitted, t):
+    """
+    The target candle where up or down is most likely.
+    Returns {index, prob, direction} or None if the model gives no per-candle curve.
+    index is 0-based: index 0 is the first target candle.
+    """
+    try:
+        up = np.asarray(model.up_curve(fitted, t), dtype=float)
+    except Exception:
+        return None
+    if up.size == 0 or not np.all(np.isfinite(up)):
+        return None
+    confidence = np.maximum(up, 1.0 - up)          # the more likely of up or down, per candle
+    i = int(np.argmax(confidence))
+    return {"index": i,
+            "prob": float(100.0 * confidence[i]),
+            "direction": "up" if up[i] >= 0.5 else "down"}
+
+
 class Forecaster:
     def __init__(self, model=MODEL):
         self.model = model           # a key of MODEL_NAMES
@@ -162,6 +181,9 @@ class Forecaster:
                 out[f"lo{level}"], out[f"hi{level}"] = model.limits(final, n - 1, coverage=level / 100)
             out["median"] = model.limits(final, n - 1, coverage=0.0)[0]
         p_up = [float(100 * p) for p in model.up_probability(final, n - 1)]
+        signal = _strongest_signal(model, final, n - 1)
+        if signal is not None:
+            signal["hours"] = _hours(minutes, signal["index"] + 1)
 
         source = history.attrs.get("data_source", "unknown")
         warnings = list(notes) + [model.describe(final, n - 1)]
@@ -213,7 +235,7 @@ class Forecaster:
             "sma": sma,
             "model": f"HDBSCAN {MODEL_NAMES[kind]}" if kind in HDBSCAN_OUTPUTS else MODEL_NAMES[kind],
             "timeframe": tf,
-            "p_up": p_up, "horizon": model.horizon,
+            "p_up": p_up, "signal": signal, "horizon": model.horizon,
             "hours": _hours(minutes, model.horizon),
             "up_hours": [_hours(minutes, i + 1) for i in model.up_steps],
             "features": [FEATURES[k][0] for k in model.cfg["features"]],

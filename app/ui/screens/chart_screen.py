@@ -141,6 +141,7 @@ class ChartScreen(Screen):
             sma_name="{}/{}".format(*(attrs.get("sma") or ("", ""))[:2]),
             rsi_marks=wave_points(forecast, len(recent), "rsi_marks"),
             rsi=rsi_series(forecast, len(recent)),
+            signal=attrs.get("signal"),
         )
 
         self.summary_label.text = (
