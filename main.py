@@ -699,15 +699,18 @@ class CryptoForecastApp(App):
         semi_box = field("Semi-slow SMA length, between fast and slow (for the cross feature)",
                          cfg.get("sma_semi", 21))
 
+        stride_box = field("Stride: candles between training windows, 1 or more (0 = automatic: input length / 2)",
+                           cfg.get("stride", 0) or 0)
+
         min_occ = field("Minimum occurrences to store a pattern (other models: minimum neighbours), 3 or more",
                         cfg.get("min_occ", 10))
         own = field("Occurrences for the pattern's own 95% bounds (UCR Suite, Matrix Profile: neighbours used)",
                     cfg.get("own_bounds", 40))
-        knn_box = field("kNN-DTW: separate neighbours used, not below the minimum",
+        knn_box = field("kNN-DTW: separate neighbours used, 1 or more",
                         cfg.get("knn_k", cfg.get("own_bounds", 40)))
-        faiss_box = field("FAISS+DTW: separate neighbours used, not below the minimum",
+        faiss_box = field("FAISS+DTW: separate neighbours used, 1 or more",
                           cfg.get("faiss_k", cfg.get("own_bounds", 40)))
-        panel.add_widget(_wrapped_label("Correlation models (kNN-Corr, FAISS+Corr): minimum correlation of neighbours, 0.5 to 0.99",
+        panel.add_widget(_wrapped_label("kNN-Corr and FAISS+Corr: minimum correlation between a window and its neighbours, 0.5 to 0.99. All windows at or above this are used; the neighbour counts above do not apply to these two models.",
                                         font_size=sp(13)))
         corr_box = TextInput(text=str(cfg.get("min_corr", 0.8)), multiline=False,
                              input_filter="float", size_hint_y=None, height=dp(36))
@@ -766,13 +769,17 @@ class CryptoForecastApp(App):
             if not 2 <= f < s <= 200 or not f < semi_len < s:
                 note.text = "SMA: 2 to 200, and fast < semi-slow < slow."
                 return
+            stride = int(stride_box.text or 0)
+            if stride < 0:
+                note.text = "Stride must be 0 (automatic) or a positive number."
+                return
             m, b = int(min_occ.text or 0), int(own.text or 0)
             if not 3 <= m <= b:
                 note.text = "Minimum must be 3 or more, and the bounds size not below it."
                 return
             knn_k, faiss_k = int(knn_box.text or 0), int(faiss_box.text or 0)
-            if min(knn_k, faiss_k) < m:
-                note.text = "kNN-DTW and FAISS+DTW neighbours must not be below the minimum."
+            if min(knn_k, faiss_k) < 1:
+                note.text = "kNN-DTW and FAISS+DTW neighbours must be 1 or more."
                 return
             try:
                 min_corr = float(corr_box.text or 0)
@@ -792,7 +799,7 @@ class CryptoForecastApp(App):
                                    "min_occ": m, "own_bounds": b, "use_close": use_close,
                                    "sma_semi": semi_len,
                                    "knn_k": knn_k, "faiss_k": faiss_k,
-                                   "min_corr": min_corr}
+                                   "min_corr": min_corr, "stride": stride}
             self._save_pref("settings", self.forecaster.cfg)
             self._hdbscan_output = ("gaussian" if output_buttons["gaussian"].state == "down"
                                     else "quantile")

@@ -17,7 +17,7 @@ SHORTLIST = 1000         # candidates FAISS passes to DTW
 
 
 class FaissDtwModel(KnnDtwModel):
-    stride_divisor = 50
+    stride_divisor = 2
     max_candidates = 8000
     k_setting = "faiss_k"
 

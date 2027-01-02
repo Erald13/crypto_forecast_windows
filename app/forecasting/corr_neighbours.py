@@ -72,6 +72,7 @@ class CorrMixin:
         """
         limit = math.sqrt(2.0 * (1.0 - self.cfg.get("min_corr", MIN_CORR)))
         usable = distances <= limit
+        self.last_counts = {"searched": len(order), "above": int(usable.sum()), "kept": 0}
         order, distances = order[usable], distances[usable]
         if len(order) < self.minimum:
             return None
@@ -82,6 +83,7 @@ class CorrMixin:
             if np.all(np.abs(taken - model.positions[i]) >= gap):
                 chosen.append(i)
                 taken = np.append(taken, model.positions[i])
+        self.last_counts["kept"] = len(chosen)
         return np.array(chosen) if len(chosen) >= self.minimum else None
 
     def _match(self, model, t):
@@ -98,7 +100,15 @@ class CorrMixin:
         return result
 
     def describe(self, model, t):
-        return super().describe(model, t).replace("(DTW)", "(correlation)")
+        # super().describe runs _match first, so last_counts belongs to this window.
+        text = super().describe(model, t).replace("(DTW)", "(correlation)")
+        counts = getattr(self, "last_counts", None)
+        if not counts:
+            return text
+        min_corr = self.cfg.get("min_corr", MIN_CORR)
+        return (f"{text} Windows with correlation of at least {min_corr:.2f}: "
+                f"{counts['above']} of {counts['searched']} searched; "
+                f"{counts['kept']} kept after spacing.")
 
 
 class KnnCorrModel(CorrMixin, KnnDtwModel):

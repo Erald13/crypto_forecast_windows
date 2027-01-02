@@ -9,6 +9,9 @@ With OWN_BOUNDS or more occurrences, the band is the pattern's own percentiles. 
 it starts from the spread of all training outcomes and the pattern changes it:
   outcomes agree on direction  -> narrower (more so when the match is closer)
   outcomes disagree            -> wider
+
+The stride is the number of candles between training windows. Settings can set it ("stride");
+when it is not set, the default is seq // 2, as before.
 """
 from statistics import NormalDist
 
@@ -52,6 +55,8 @@ class ClusterModel:
         self.min_occurrences = cfg.get("min_occ", MIN_OCCURRENCES)
         self.own_bounds = cfg.get("own_bounds", OWN_BOUNDS)
         self.use_close = cfg.get("use_close", USE_CLOSE)
+        # Candles between training windows. None or 0 in Settings means the default.
+        self.stride = cfg.get("stride") or max(1, self.seq // 2)
         h = self.horizon
         self.up_steps = [max(h // 5 - 1, 0), max(h // 2 - 1, 0), h - 1]
         self.first = max(self.seq, VOL_WINDOW) - 1
@@ -78,7 +83,7 @@ class ClusterModel:
     def fit(self, end):
         """Use only cases whose full outcome was complete at `end`."""
         progress.report(f"{progress.stage}: building windows")
-        rows = np.arange(self.first, end - self.horizon + 1, max(1, self.seq // 10))
+        rows = np.arange(self.first, end - self.horizon + 1, self.stride)
         if len(rows) < 10:
             raise ValueError("Not enough history for these lengths. Choose an earlier 'From' date.")
         x = np.array([self._window(t) for t in rows])

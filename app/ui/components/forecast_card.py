@@ -6,6 +6,7 @@ from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.widget import Widget
 
+from app.config import DEFAULT_TIMEFRAME
 from app.ui.components.forecast_chart import PREVIEW_HISTORY_BARS
 from app.ui.motion import Shimmer, count_up
 from app.ui.verdict import verdict
@@ -179,8 +180,10 @@ class ForecastCard(BoxLayout):
         names = BoxLayout(orientation="vertical", size_hint_x=1)
         names.add_widget(make_label(coin_title(symbol), font_size=sp(16), bold=True,
                                     height_dp=22))
-        names.add_widget(make_label(f"{pair_label(symbol)} · 4h bars",
-                                    font_size=sp(11), color=MUTED, height_dp=16))
+        # Shows the real timeframe once a forecast exists; until then, the default.
+        self.subtitle = make_label(self._subtitle_text(DEFAULT_TIMEFRAME),
+                                   font_size=sp(11), color=MUTED, height_dp=16)
+        names.add_widget(self.subtitle)
         self.change_tag = Tag("--", fill=CARD_HI, text_color=MUTED, height_dp=28,
                               font_size=sp(13), radius_dp=14)
         self.change_tag.size_hint_x = None
@@ -199,6 +202,9 @@ class ForecastCard(BoxLayout):
         self.holder.add_widget(self.content_box)
 
     # -- construction ----------------------------------------------------------
+
+    def _subtitle_text(self, timeframe):
+        return f"{pair_label(self.symbol)} · {timeframe} bars"
 
     def _build_content(self):
         box = _column()
@@ -219,6 +225,9 @@ class ForecastCard(BoxLayout):
         verdict_box.add_widget(self.verdict_detail)
         box.add_widget(verdict_box)
 
+        self.counts_label = make_label("", font_size=sp(11), color=MUTED, height_dp=16)
+        box.add_widget(self.counts_label)
+
         self.footer = make_label("", font_size=sp(11), color=MUTED, height_dp=FOOTER_HEIGHT_DP)
         box.add_widget(self.footer)
         return box
@@ -230,6 +239,7 @@ class ForecastCard(BoxLayout):
             _slot(PRICE_HEIGHT_DP, 24, width_hint=0.45),
             _slot(SPARKLINE_HEIGHT_DP, SPARKLINE_HEIGHT_DP, radius_dp=10),
             _slot(VERDICT_HEIGHT_DP, 18, width_hint=0.7),
+            _slot(16, 8, width_hint=0.6, radius_dp=4),
             _slot(FOOTER_HEIGHT_DP, 8, width_hint=0.3, radius_dp=4),
         ]
         shimmers = []
@@ -269,6 +279,7 @@ class ForecastCard(BoxLayout):
     def update(self, forecast):
         if forecast is None:
             self._has_data = False
+            self.subtitle.text = self._subtitle_text(DEFAULT_TIMEFRAME)
             self.change_tag.set_fill(CARD_HI, text_color=MUTED)
             self.change_tag.text = "No forecast"
             count_up(self.price_label, None, fmt_price)
@@ -277,6 +288,7 @@ class ForecastCard(BoxLayout):
             self.verdict_label.color = MUTED
             self.verdict_detail.text = "Tap Refresh to load."
             self.footer.text = ""
+            self.counts_label.text = ""
             if not self._loading:
                 self._stop_shimmer()
                 self._show(self.content_box)
@@ -287,6 +299,7 @@ class ForecastCard(BoxLayout):
         self._show(self.content_box)
 
         a = forecast.attrs
+        self.subtitle.text = self._subtitle_text(a.get("timeframe", DEFAULT_TIMEFRAME))
         count_up(self.price_label, a.get("last_price"), fmt_price)
         self.change_tag.text = f"{a['down_pct']:+.1f} / {a['up_pct']:+.1f}%"
         self.change_tag.set_fill(tint(ACCENT, 0.16), text_color=ACCENT)
@@ -296,17 +309,30 @@ class ForecastCard(BoxLayout):
         recent = a["recent_series"]["close"].tolist()[-PREVIEW_HISTORY_BARS:]
         self.sparkline.set_values(recent, [forecast["lower"].tolist(), forecast["upper"].tolist()])
 
+        counts = a.get("window_counts")
+        if counts:
+            self.counts_label.text = (f"Corr >= {a.get('min_corr', 0.8):.2f}: "
+                                      f"{counts['above']} of {counts['searched']} searched, "
+                                      f"{counts['kept']} kept")
+            self.counts_label.color = ACCENT
+        else:
+            self.counts_label.text = ""
+
         call = verdict(a)
         self.verdict_label.text = call["headline"]
         self.verdict_label.color = TEXT if call["tone"] > 0 else WARN
         self.verdict_detail.text = call["detail"]
 
-        warnings = a.get("warnings") or []
-        if warnings:
-            self.footer.text = warnings[0]
+        # The stride is always shown. Other warnings follow it, except the stride line itself,
+        # which the footer already states.
+        stride = a.get("stride")
+        stride_part = f"stride {stride} (Settings)" if stride else "stride automatic"
+        notes = [w for w in (a.get("warnings") or []) if not w.startswith("Training windows")]
+        if notes:
+            self.footer.text = f"{stride_part} · {notes[0]}"
             self.footer.color = WARN
         else:
-            self.footer.text = "Tap for details"
+            self.footer.text = f"{stride_part} · Tap for details"
             self.footer.color = MUTED
 
     # -- tap detection (drags never count as taps) -----------------------------

@@ -122,7 +122,8 @@ class Forecaster:
         progress.stage = "final model"
         final = model.fit(n - 1)
         self._checkpoint(symbol, model, final, metrics, df.index[-1])
-        return self._result(history, symbol, df, model, final, metrics, [])
+        return self._result(history, symbol, df, model, final, metrics,
+                            self._window_notes(model, n, cfg))
 
     def forecast_saved(self, history, symbol, saved, retrain=False):
         """Forecast with a saved model, optionally training it further first."""
@@ -138,6 +139,8 @@ class Forecaster:
         cfg = {**saved["cfg"], "features": normalize_features(saved["cfg"]["features"]),
                "interval": saved["cfg"].get("interval", LEGACY_TIMEFRAME)}
         cfg["min_corr"] = self.cfg.get("min_corr", 0.8)     # the current Settings value applies
+        if retrain:                                           # Retrain uses the stride set now
+            cfg["stride"] = self.cfg.get("stride", 0)         # 0 = automatic
         df = self._prepare(history, symbol, cfg)
         n = len(df)
         model = _new_model(df, saved["output"], cfg)
@@ -163,7 +166,20 @@ class Forecaster:
         if origin != symbol:
             notes.insert(0, f"Model and test results are from {origin}, not {symbol}.")
         self._checkpoint(symbol, model, fitted, metrics, until, origin)
-        return self._result(history, symbol, df, model, fitted, metrics, notes)
+        return self._result(history, symbol, df, model, fitted, metrics,
+                            notes + self._window_notes(model, n, cfg))
+
+    def _window_notes(self, model, n, cfg):
+        """Warn when a manual stride gives more windows than the DTW/Corr HDBSCAN models handle well."""
+        stride = cfg.get("stride")
+        limit = {"dtw_hdbscan": 1500, "corr_hdbscan": 2500}.get(model.output)
+        if not stride or limit is None:
+            return []
+        count = max(0, n - model.first - model.horizon) // stride + 1
+        if count <= limit:
+            return []
+        return [f"Stride {stride} gives about {count:,} training windows. This model compares every pair, "
+                "so it may be slow or use a lot of memory."]
 
     def _result(self, history, symbol, df, model, final, metrics, notes):
         n, kind = len(df), model.output
@@ -186,7 +202,10 @@ class Forecaster:
             signal["hours"] = _hours(minutes, signal["index"] + 1)
 
         source = history.attrs.get("data_source", "unknown")
-        warnings = list(notes) + [model.describe(final, n - 1)]
+        stride = model.cfg.get("stride")
+        stride_text = (f"Training windows every {stride} candles (Settings)."
+                       if stride else "Training windows: automatic stride.")
+        warnings = list(notes) + [stride_text, model.describe(final, n - 1)]
         if metrics["points"] < 90:
             warnings.append("Limits broke more often than planned in testing.")
         if source == "stale-cache":
@@ -247,5 +266,8 @@ class Forecaster:
                 "close": df["close"].to_numpy()[-CHART_HISTORY_DAYS * 24 * 60 // minutes:]}),
             "history_rows": n, "backtest": metrics, "warnings": warnings,
             "input_bars": model.seq,
+            "stride": stride,
+            "window_counts": getattr(model, "last_counts", None),
+            "min_corr": model.cfg.get("min_corr", 0.8),
         }
         return out

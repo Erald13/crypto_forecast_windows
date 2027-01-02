@@ -57,7 +57,10 @@ class DtwClusterModel(ClusterModel):
         """Use only cases whose full outcome was complete at `end`."""
         progress.report(f"{progress.stage}: building windows")
         last = end - self.horizon
-        step = max(1, self.seq // 10, -(-(last - self.first + 1) // MAX_WINDOWS))
+        if self.cfg.get("stride"):                 # candles between windows, set in Settings
+            step = self.cfg["stride"]
+        else:
+            step = max(1, self.seq // 2, -(-(last - self.first + 1) // MAX_WINDOWS))
         rows = np.arange(last, self.first - 1, -step)[::-1]        # newest case always included
         if len(rows) < 10:
             raise ValueError("Not enough history for these lengths. Choose an earlier 'From' date.")

@@ -27,7 +27,7 @@ gives that probability. **Now** shows the latest price, not the price when the f
 
 - Windows, 64-bit
 - Python 3.11 to run from source or build
-- Internet connection to download market data
+- Internet connection to download market data. The app downloads from `data.binance.vision`, so that name must resolve.
 
 ## Run from source
 
@@ -96,10 +96,11 @@ Refresh or retrain to get it.
 | Fast SMA | 2 to 199 candles | 9 |
 | Slow SMA | 3 to 200 candles, longer than fast | 50 |
 | Semi-slow SMA | between fast and slow | 21 |
+| Stride: candles between training windows | 0 (automatic: input length ÷ 2) or any whole number from 1 | 0 |
 | Minimum occurrences to store a pattern | 3 or more | 10 |
 | Occurrences for the pattern's own 95% bounds (also UCR Suite and Matrix Profile neighbours) | at least the minimum above | 40 |
-| kNN-DTW neighbours | at least the minimum above | 40 |
-| FAISS+DTW neighbours | at least the minimum above | 40 |
+| kNN-DTW neighbours | 1 or more | 40 |
+| FAISS+DTW neighbours | 1 or more | 40 |
 | Minimum correlation (kNN-Corr and FAISS+Corr only) | 0.5 to 0.99 | 0.8 |
 
 The default history is 12 months. At least 200 days of usable candles are needed
@@ -166,8 +167,8 @@ Your Model button cycles through the models below. The first five are described 
 
 Each input window is averaged into 8 segments per feature, reduced to 10 dimensions
 with PCA, and clustered with HDBSCAN (`min_cluster_size=3`, `min_samples=2`).
-One window is taken every tenth of the input length, so long histories and short inputs
-give many windows and take longer.
+One window is taken every stride candles: by default half the input length, or the value set in
+Settings. Short strides and long histories give many windows and take longer.
 Occurrences closer than the longer of the input and target lengths count as one.
 
 | Separate occurrences | Band |
@@ -206,16 +207,22 @@ A sample is one input window plus what happened in the target candles after it.
 
 | | HDBSCAN | kNN-DTW | FAISS+DTW |
 |---|---|---|---|
-| Base step between windows | input length / 10 | input length / 10 | input length / 50 |
+| Base step between windows (automatic) | input length / 2 | input length / 2 | input length / 2 |
 | Cap on windows | none | 4,000 | 8,000 |
 | Compared at forecast time | stored pattern centres | every sampled window, by DTW | all by FAISS, then the closest 1,000 by DTW |
 | Stores patterns | yes | no | no |
 | Used for the limits | the one matching pattern | nearest separate windows | nearest separate windows from the shortlist |
 
-**Step.** kNN-DTW and FAISS+DTW use the larger of the base step and the step needed to stay
-under the cap (usable candles divided by the cap, rounded up). With 100 input candles and
-BTCUSDT 15m from 2018 to the end of 2026 (about 315,000 candles), that is roughly every 79
-candles for kNN-DTW and every 40 for FAISS+DTW. HDBSCAN always uses its base step.
+**Step.** Without a manual stride, kNN-DTW and FAISS+DTW use the larger of the base step and the
+step needed to stay under the cap (usable candles divided by the cap, rounded up). With 100 input
+candles and BTCUSDT 15m from 2018 to the end of 2026 (about 315,000 candles), the cap gives roughly
+every 79 candles for kNN-DTW and every 40 for FAISS+DTW, so the cap sets the spacing there.
+HDBSCAN uses its base step.
+
+**Manual stride.** A stride typed in Settings replaces the automatic step, and it also replaces the
+caps for the kNN and FAISS models. HDBSCAN DTW and HDBSCAN Corr build an N×N distance matrix, so a
+small stride on a long history can be slow or use a lot of memory. The run notes warn when they
+would use more than about 1,500 windows (DTW) or 2,500 (Corr).
 
 **Separate windows.** Cases must be at least the longer of the input and target lengths apart.
 
@@ -223,6 +230,8 @@ candles for kNN-DTW and every 40 for FAISS+DTW. HDBSCAN always uses its base ste
 bounds from 40. kNN-DTW and FAISS+DTW each use up to their own neighbour setting (default 40).
 If they find fewer than the minimum (default 10), they show the general spread.
 The chosen neighbours count equally in the limits.
+kNN-Corr and FAISS+Corr do not use the neighbour settings. They use every separate window at or above
+`min_corr`.
 
 **DTW** is not an input feature. It only measures how alike two windows are, allowing a small
 time shift: 5 of 48 averaged steps, about 10 candles with 100 input candles.
@@ -232,6 +241,22 @@ You can select kNN-DTW or FAISS+DTW with **Model**, then tap **Train**, to get s
 without a clear group. These are the closest cases available, which may still not be very
 similar, so check the test results before relying on them.
 
+## Run notes
+
+Each run shows what it used. The header reads, for example:
+
+`Updated 15:41 · 1/1 loaded · Training windows every 90 candles (Settings). 6 windows selected`
+
+- **Training windows every N candles (Settings)** is the stride used. It reads "automatic stride"
+  when Settings is 0.
+- **N windows selected** is the total of the kept windows across the loaded correlation models.
+  It is not shown for the other models.
+
+Each forecast card also shows a line for the correlation models, such as
+`Corr >= 0.80: 412 of 9000 searched, 37 kept`. "Searched" is the number of windows compared, which
+for FAISS+Corr is the top 1,000 candidates. "Kept" is the number left after the spacing rule, and
+those are the windows that set the band.
+
 ## Testing and retraining
 
 - **Train** tests the model on the last 30% of history, then fits a final model.
@@ -239,7 +264,8 @@ similar, so check the test results before relying on them.
   direction was right.
 - **Retrain** rebuilds the patterns from the loaded history. If there are enough new
   candles, the saved model is tested on them first.
-- A saved model keeps its own settings, whatever **Settings** says.
+- **Forecast** on a saved model keeps the settings it was trained with, including the stride.
+  **Retrain** uses the stride set now in Settings; the other settings stay as saved.
 - **Forecast** and **Retrain** use the candles in memory, and download only if there are
   none. **Forecast** can apply a model to another coin's data.
 - Models are saved as `.json`. Older `.pt` models cannot be used; train them again.
@@ -257,7 +283,7 @@ app/ui/                 screens, components, styling
 
 ## Files and data
 
-Settings, saved data and forecasts, models, the download cache, and `error.log`
+Settings (`prefs.json`), saved data and forecasts, models, the download cache, and `error.log`
 are in `%APPDATA%\cryptoforecast`.
 
 ## Known limitations
@@ -276,6 +302,10 @@ are in `%APPDATA%\cryptoforecast`.
 - FAISS+Corr ranks windows by correlation over the whole history, then keeps the top 1,000 before applying `min_corr`. It is exact search, so it is slower on long histories than kNN-Corr's shortlist would be on a very large index.
 - The zigzag features repeat the Elliott pivot rule. If one changes, the other must change too.
 - The likeliest-move line picks the strongest candle out of 50, so its probability is optimistic. A high number can be noise. The per-candle probabilities are not yet checked in testing; only the three candles used by the direction test are.
+- The automatic stride is input length ÷ 2. If the target is longer than that, the outcomes used for
+  the band overlap and the band is too narrow. In that case, set the stride to at least the target length.
+- The run-note counts are shown for the correlation models only.
+- If `data.binance.vision` cannot be reached, Refresh reports a network error and makes no new forecast.
 
 ## DTW and correlation models
 
@@ -301,8 +331,7 @@ which ranks windows the same way as the correlation itself.
   rule as the other models.
 
 **Minimum correlation** (`min_corr`) is set in Settings, from 0.5 to 0.99, default 0.8. It is used
-only by kNN-Corr and FAISS+Corr. The DTW models use the neighbour counts (`knn_k`, `faiss_k`) as
-before.
+only by kNN-Corr and FAISS+Corr. The DTW models use the neighbour counts (`knn_k`, `faiss_k`). The Corr models ignore them.
 
 None of these models has been tuned on test data, so compare them with the others before
 choosing one.

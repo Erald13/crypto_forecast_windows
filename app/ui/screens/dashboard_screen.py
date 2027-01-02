@@ -486,4 +486,10 @@ class DashboardScreen(Screen):
         if warnings:
             parts.append(warnings[0])
 
-        self.status_label.text = " · ".join(parts)
+        text = " · ".join(parts)
+        # Correlation models report how many windows were kept after spacing.
+        kept = [fc.attrs["window_counts"]["kept"] for fc in self._forecasts.values()
+                if fc.attrs.get("window_counts")]
+        if kept:
+            text += f" {sum(kept)} windows selected"
+        self.status_label.text = text

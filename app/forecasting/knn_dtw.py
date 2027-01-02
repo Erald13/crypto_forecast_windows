@@ -66,7 +66,7 @@ class KnnDtwModel(ClusterModel):
     similar past cases are found is different.
     """
 
-    stride_divisor = 10                  # one past window every input length / this
+    stride_divisor = 2                  # one past window every input length / this
     max_candidates = MAX_CANDIDATES
     k_setting = "knn_k"                  # settings entry holding the neighbour count
 
@@ -77,6 +77,9 @@ class KnnDtwModel(ClusterModel):
         self.minimum = cfg.get("min_occ", MIN_OCCURRENCES)
         self.points = min(DTW_POINTS, self.seq)
         self.band = max(1, int(round(self.points * BAND_SHARE)))
+        # Stride typed in Settings (None = automatic). Named apart from self.stride,
+        # which ClusterModel already sets to its own default.
+        self.manual_stride = cfg.get("stride") or None
         self._last = None          # (fitted, t, result): one search serves several calls
 
     def _window(self, t):
@@ -93,8 +96,11 @@ class KnnDtwModel(ClusterModel):
         """Keep only cases whose full outcome was complete at `end`."""
         progress.report(f"{progress.stage}: building windows")
         last = end - self.horizon
-        step = max(1, self.seq // self.stride_divisor,
-                   -(-(last - self.first + 1) // self.max_candidates))
+        if self.manual_stride:                # candles between windows, set in Settings
+            step = self.manual_stride
+        else:
+            step = max(1, self.seq // self.stride_divisor,
+                       -(-(last - self.first + 1) // self.max_candidates))
         # Counted back from `last`, so the newest complete case is always included.
         rows = np.arange(last, self.first - 1, -step)[::-1]
         if len(rows) < 10:
